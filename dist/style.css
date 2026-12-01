@@ -304,7 +304,20 @@ details .form-grid{margin-top:10px}
 .depot-warehouse-list dd{margin:0;white-space:nowrap;font-weight:650;font-variant-numeric:tabular-nums}
 .depot-stock-history>summary{padding:3px}
 .depot-stock-history .history-day{margin-top:12px}
-@media screen and (max-width:640px){
+#dialog:has(.depot-document){width:min(1760px,calc(100% - 24px));max-height:calc(100dvh - 24px)}
+dialog .depot-document{overflow-wrap:anywhere}
+dialog .depot-document .link{max-width:100%;white-space:normal;overflow-wrap:anywhere}
+@media screen and (width > 1100px){
+  dialog .depot-document table{table-layout:fixed}
+  dialog .depot-document th,dialog .depot-document td{padding:10px 8px;white-space:normal;overflow-wrap:anywhere}
+  dialog .depot-document thead th:first-child{width:14%}
+  dialog .depot-document thead th:last-child{width:16%}
+  dialog .depot-document .depot-line-remarks{min-width:0;white-space:pre-wrap}
+  dialog .depot-document .depot-decisions{grid-template-columns:34px minmax(0,1fr);justify-items:start}
+  dialog .depot-document .depot-decisions .btn{width:34px}
+  dialog .depot-document .badge{max-width:100%;white-space:normal}
+}
+@media screen and (max-width:1100px){
   dialog .depot-document .table-wrap{max-height:none;overflow:visible;margin-top:10px}
   dialog .depot-document table,dialog .depot-document tbody,dialog .depot-document tfoot{display:block;width:100%;min-width:0}
   dialog .depot-document thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
@@ -316,4 +329,9 @@ details .form-grid{margin-top:10px}
   .depot-decisions{display:flex}
   dialog .depot-document tfoot tr{display:flex;justify-content:space-between;align-items:baseline}
   dialog .depot-document tfoot td:last-child{display:none}
+}
+
+@media screen and (640px < width <= 1100px){
+  dialog .depot-document tbody tr{grid-template-columns:repeat(4,minmax(0,1fr));gap:10px 16px}
+  dialog .depot-document td[data-label="Item"],dialog .depot-document td[data-label="Item review"]{grid-column:span 2}
 }
