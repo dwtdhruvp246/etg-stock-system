@@ -60,6 +60,9 @@ function checked(result) {
     if(result.error.code==='23514'&&result.error.message==='Assign a depot number before placing an order') {
       throw Error('This depot needs a number before it can place an order. Ask your administrator to add the depot number to the supervisor account.');
     }
+    if(result.error.code==='23514'&&result.error.message==='The pickup warehouse no longer has stock for this item. Reopen the order to choose another.') {
+      throw Error('That warehouse no longer has stock for the selected item. Choose another pickup point.');
+    }
     if(result.error.code==='23514'&&depotValidationMessages.has(result.error.message)) throw Error(result.error.message+'.');
     if(result.error.code==='23514') throw Error('The database rejected this change. Reload the record and try again.');
     throw Error('The stock service could not complete the request. Try again shortly.');
@@ -124,7 +127,7 @@ export async function fetchDepotCatalog() {
 export async function fetchDepotOrders() {
   const orders=[];
   for(let offset=0;;offset+=100) {
-    const page=checked(await client.from('depot_orders').select('id,user_id,order_number,depot_number,depot_sequence,depot,submitted_by,created_at,lines,total_mt,status,status_changed_at,remarks,line_review,review_version')
+    const page=checked(await client.from('depot_orders').select('id,user_id,order_number,depot_number,depot_sequence,depot,submitted_by,created_at,lines,total_mt,status,status_changed_at,remarks,line_review,review_version,pickup_points')
       .order('order_number',{ascending:false}).range(offset,offset+99));
     orders.push(...page);
     if(page.length<100) return orders;
@@ -145,6 +148,14 @@ export async function saveManagedDepotOrder(requestId,lines,depot,edit,expectedV
 export async function saveDepotReview(order,decisions,sendBack,remarks) {
   return checked(await client.rpc('review_depot_order',{
     order_id:order.id,expected_version:order.review_version??0,decisions,send_back:sendBack,
+    ...(remarks?{expected_remarks:order.remarks||[],new_remarks:remarks}:{}),
+  }));
+}
+
+export async function saveDepotPickups(order,changes,decisions,sendBack=false,remarks) {
+  return checked(await client.rpc('save_depot_order_pickups',{
+    order_id:order.id,expected_version:order.review_version??0,pickup_changes:changes,
+    decisions:decisions??null,send_back:sendBack,
     ...(remarks?{expected_remarks:order.remarks||[],new_remarks:remarks}:{}),
   }));
 }

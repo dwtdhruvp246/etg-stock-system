@@ -293,6 +293,8 @@ details .form-grid{margin-top:10px}
 .depot-line-remarks{min-width:210px;max-width:360px;white-space:pre-wrap;overflow-wrap:anywhere}
 .depot-line-remarks textarea{display:block;white-space:pre-wrap}
 
+.depot-pickup{margin-top:7px;max-width:100%;text-transform:none;letter-spacing:normal}
+.depot-pickup select{width:100%;max-width:100%;font-weight:400}
 .depot-decisions{display:grid;grid-template-columns:repeat(2,34px);gap:4px;align-items:center}
 .depot-decisions .btn{min-height:34px;padding:6px}
 .depot-decisions [data-decision-label]{grid-column:1/-1}

@@ -1,6 +1,6 @@
 import {bindInlineSelect} from './search-select.js';
 import {zone,operator,warehouseName,partyName,directoryKinds,statuses,movements,cols,docFields,stockCols,today,stamp,round,numeric,nonNegative,isLow,isOut,stockStatus,records,stockAt,isTransfer,isRepacking,isProductionBatch,matchesMovement,canMoveBulk,canOpenStock,packageKg,liquidPackageKg,normalizeStockUnit,stockPackagingUnits,stockPackaging,stockPackagingMt,repackWeight,calculate,varianceTone,saveStock,saveTransaction,saveDirectoryEntry,archiveDirectoryEntry,updateTransactionDetails,voidTransaction,audit,uid,setOperator,emptyStockState} from './model.js?v=depot-liquid-mt-1';
-import {AccessError,account,restoreSession,signIn,signOut,accessRole,fetchStock,writeStock,depotAssignment,fetchDepotDirectory,fetchDepotCatalog,fetchDepotOrders,submitDepotOrder,saveManagedDepotOrder,changeDepotOrderStatus,deleteDepotOrder,saveDepotRemarks,saveDepotReview,resubmitDepotOrder,DepotShortageError} from './backend.js?v=depot-item-review-1';
+import {AccessError,account,restoreSession,signIn,signOut,accessRole,fetchStock,writeStock,depotAssignment,fetchDepotDirectory,fetchDepotCatalog,fetchDepotOrders,submitDepotOrder,saveManagedDepotOrder,changeDepotOrderStatus,deleteDepotOrder,saveDepotRemarks,saveDepotReview,saveDepotPickups,resubmitDepotOrder,DepotShortageError} from './backend.js?v=depot-pickup-points-1';
 import {readTable,makeCsv,makeSheet,makePdf,download} from './files.js?v=depot-remarks-1';
 
 const icons={
@@ -467,6 +467,8 @@ function displayStockUpdate(latest) {
   if(!role||Number(latest.revision)<=Number(db.revision)) return;
   db=latest;
   refreshParts();
+  const reviewForm=dialog.querySelector('#depot-remarks-form');
+  if(reviewForm&&remarksEditing) refreshPickupOptions(reviewForm,remarksEditing);
   if(openEditor) {
     const current=db.stock.find(row=>row.id===openEditor.id);
     if(current?.rev!==openEditor.rev) formStatus('This stock item changed in another session. Close and reopen it to review the latest values before editing.','warn');
@@ -706,6 +708,7 @@ const depotColumns=[
   ['mt','MT'],['average_sales','Average Sales (Daily)'],['system_stock','System Stock (QTY)'],['physical_stock','Physical Stock'],
 ];
 const depotNumericColumn=key=>['quantity','mt','average_sales','system_stock','physical_stock'].includes(key)?'t-number':'';
+const depotLinePickup=(order,line)=>order.pickup_points?.find(point=>point.code===line.code&&point.pack===line.pack);
 const lineRemarks=(order,line)=>(order.remarks||[]).find(item=>item.code===line.code&&item.pack===line.pack)?.remarks??line.remarks??'';
 const depotRequestLabel=line=>line.stock_request?'Item requested':line.available_mt!=null?'In stock at submission':'';
 const depotRequestCount=order=>order.lines.filter(line=>line.stock_request).length;
@@ -1110,6 +1113,60 @@ function depotDecisionCell(order,index,editable) {
     ${choices.map(([value,action,glyph])=>`<button type="button" class="btn" data-action="depot-decision" data-index="${index}" data-decision="${value}" aria-label="${action} ${esc(label)}" title="${action}" aria-pressed="${decision===value}">${icon(glyph)}</button>`).join('')}
     <span data-decision-label>${reviewBadge(decision)}</span></div>`;
 }
+function pickupChoices(line,stock,warehouses) {
+  const pack=value=>String(value??'').toLowerCase().replace(/\s+/g,'');
+  const matching=stock.filter(row=>row.code.toUpperCase()===line.code.toUpperCase()&&pack(row.pack)===pack(line.pack));
+  const code=matching.find(row=>row.code===line.code)?.code??matching[0]?.code;
+  const balances=new Map();
+  for(const row of matching) {
+    if(row.code!==code||!warehouses.has(row.warehouse)||!(row.balance>0)) continue;
+    balances.set(row.warehouse,(balances.get(row.warehouse)||0)+Number(row.balance));
+  }
+  return [...balances].sort(([a],[b])=>warehouses.get(a).localeCompare(warehouses.get(b)))
+    .map(([id,mt])=>[id,warehouses.get(id)+' · '+fmtOrderMt(mt)+' MT']);
+}
+function pickupField(order,line,index,editable) {
+  const saved=depotLinePickup(order,line);
+  if(!editable||!canReviewOrder(order)) return saved?`<span class="sub">Pickup point · ${esc(saved.warehouse_name)}</span>`:'';
+  return `<label class="field depot-pickup">Pickup point
+    <select name="pickup-${index}" data-pickup-index="${index}" aria-label="Pickup point for ${esc(line.product)}"></select>
+    <small hidden></small></label>`;
+}
+function refreshPickupOptions(form,order) {
+  const selects=form.querySelectorAll('[data-pickup-index]');
+  if(!selects.length) return;
+  const stock=records(db);
+  const warehouses=new Map(db.warehouses.filter(wh=>!wh.archived).map(wh=>[wh.id,wh.name]));
+  for(const el of selects) {
+    const line=order.lines[Number(el.dataset.pickupIndex)];
+    const saved=depotLinePickup(order,line);
+    const value=el.options.length?el.value:saved?.warehouse_id||'';
+    const choices=pickupChoices(line,stock,warehouses);
+    const unavailable=value&&!choices.some(([id])=>id===value);
+    const staleDraft=unavailable&&value!==saved?.warehouse_id;
+    const placeholder=saved||staleDraft?'Unassigned':choices.length?'Select warehouse':'No warehouse has stock';
+    // A saved or drafted location can run out of stock while the order is open.
+    // Keep its value visible, without offering it as a selectable warehouse.
+    const prior=unavailable?`<option value="${esc(value)}" hidden selected>${esc(staleDraft?'Stock unavailable':saved.warehouse_name)}</option>`:'';
+    el.innerHTML=prior+options([['',placeholder],...choices],value);
+    el.disabled=!value&&!saved&&!choices.length;
+    const note=el.nextElementSibling;
+    note.hidden=!unavailable;
+    note.textContent=unavailable?(staleDraft?'Choose another warehouse or clear the pickup point.':'This saved pickup point no longer has stock.'):'';
+    el.setCustomValidity(staleDraft?note.textContent:'');
+  }
+}
+async function refreshPickupStock(form,generation) {
+  const latest=await fetchStock(db.revision);
+  if(latest&&form.isConnected&&generation===workspaceGeneration) displayStockUpdate(latest);
+}
+function pickupChanges(form,order) {
+  return [...form.querySelectorAll('[data-pickup-index]')].flatMap(el=>{
+    const index=Number(el.dataset.pickupIndex);
+    const warehouse=el.value||null;
+    return warehouse===(depotLinePickup(order,order.lines[index])?.warehouse_id??null)?[]:[{index,warehouse_id:warehouse}];
+  });
+}
 function depotOrderDocument(order,editable=false) {
   const showReview=(editable&&canReviewOrder(order))||Boolean(order.line_review?.length)||order.status==='returned';
   return `<div class="depot-document"><h2>${esc(order.depot)} · ${esc(depotOrderNumber(order))}</h2>
@@ -1120,6 +1177,7 @@ function depotOrderDocument(order,editable=false) {
       if(key==='product') {
         if(editable) value=link(line.product,'depot-item-stock',safeId(index,'index')+' aria-haspopup="dialog"');
         if(line.sap) value+='<span class="sub">'+esc(line.sap)+'</span>';
+        value+=pickupField(order,line,index,editable);
       }
       return `<td data-label="${esc(label)}" class="${depotNumericColumn(key)}">${value}</td>${key==='product'&&showReview?`<td data-label="Item review">${depotDecisionCell(order,index,editable)}</td>`:''}`;
     }).join('')}
@@ -1170,7 +1228,7 @@ function depotOrderDetail(id) {
   const manager=canChangeDepotStatus();
   const review=canReviewOrder(order);
   const revise=canReviseDepotOrder(order)?button('Adjust rejected items','edit','depot-revise',{primary:true,data}):'';
-  const actions=(manager?button('Excel','download','depot-excel',{data}):'')+(isFullAccess()?button('Print','report','depot-print',{data})+
+  const actions=(manager?`<button type="submit" class="btn" form="depot-remarks-form" value="excel">${icon('download')}<span>Excel</span></button>`:'')+(isFullAccess()?button('Print','report','depot-print',{data})+
     button('Save PDF','download','depot-pdf',{data})+(order.status!=='returned'?button('Edit',null,'depot-edit',{data}):'')+
     button('Delete',null,'depot-delete',{data}):'');
   const canReceive=role==='depot_only'&&order.status==='sent';
@@ -1186,7 +1244,19 @@ function depotOrderDetail(id) {
   const save=manager?`<button type="submit" form="depot-remarks-form" class="btn primary">${review?'Save review':'Save remarks'}</button>`:'';
   const sendBack=review?'<button type="submit" form="depot-remarks-form" class="btn" value="return" hidden>Send back for adjustment</button>':'';
   openModal('Depot Order','',details+statusForm,button('Close',null,'close')+actions+save+sendBack+revise,true);
-  if(review) updateReviewControls();
+  if(review) {
+    const form=dialog.querySelector('#depot-remarks-form');
+    refreshPickupOptions(form,order);
+    updateReviewControls();
+    const generation=workspaceGeneration;
+    refreshPickupStock(form,generation).catch(()=>{
+      if(form.isConnected&&generation===workspaceGeneration) {
+        const notice=form.querySelector('[data-remarks-status]');
+        notice.hidden=false;
+        notice.textContent='Showing the last loaded stock. Pickup points will be checked when you save.';
+      }
+    });
+  }
 }
 function reviewDecisions(form) {
   return Array.from(form.querySelectorAll('[data-line-decision]'),el=>el.dataset.lineDecision);
@@ -1198,16 +1268,24 @@ function updateReviewControls() {
   const decisions=reviewDecisions(form);
   if(back) back.hidden=!decisions.includes('rejected');
   form.querySelector('[data-remarks-status]').hidden=true;
+  const changedPickups=pickupChanges(form,remarksEditing).length>0;
+  const exportLabel=dialog.querySelector('button[value="excel"] span');
+  if(exportLabel) exportLabel.textContent=changedPickups?'Save & download Excel':'Excel';
   const statusButton=dialog.querySelector('#depot-status-form button[type="submit"]');
   if(statusButton) {
-    const dirty=decisions.some((decision,i)=>decision!==savedLineDecision(remarksEditing,i))||
+    const dirty=changedPickups||decisions.some((decision,i)=>decision!==savedLineDecision(remarksEditing,i))||
       remarksEditing.lines.some((line,i)=>form.elements['remark-'+i].value!==lineRemarks(remarksEditing,line));
     statusButton.disabled=dirty;
     dialog.querySelector('[data-status-help]').hidden=!dirty;
   }
 }
 dialog.addEventListener('input',event=>{
-  if(event.target.form?.id==='depot-remarks-form') updateReviewControls();
+  if(event.target.form?.id!=='depot-remarks-form') return;
+  if(event.target.hasAttribute('data-pickup-index')) {
+    event.target.setCustomValidity('');
+    event.target.nextElementSibling.hidden=true;
+  }
+  updateReviewControls();
 });
 function setDepotDecision(target) {
   const form=target.closest('#depot-remarks-form');
@@ -1292,12 +1370,12 @@ function exportDepotExcel(id) {
   if(!canChangeDepotStatus()) return;
   const order=orders.find(item=>item.id===id);
   if(!order) return;
-  const columns=[['code','Material Code'],['product','Product'],['pack','Packaging Type (UOM)'],['quantity','Quantity'],
+  const columns=[['code','Material Code'],['product','Product'],['pickup','Pickup Point'],['pack','Packaging Type (UOM)'],['quantity','Quantity'],
     ['mt','MT'],['average_sales','Average Sales (Daily)'],['system_stock','System Stock'],['physical_stock','Physical Stock']];
   const reviewed=Boolean(order.line_review?.length);
   const rows=[['Depot',order.depot],['Order',depotOrderNumber(order)],['Date and time (CAT)',dateTime(order.created_at)],
     ['Status',depotStatusLabel(order.status)],[],[...columns.map(([,label])=>label),'Remarks','SAP Name','Warehouse Stock at Submission (MT)','Availability',...(reviewed?['Review']:[])],
-    ...order.lines.map((line,index)=>[...columns.map(([key])=>line[key]),lineRemarks(order,line),line.sap,line.available_mt,depotRequestLabel(line),...(reviewed?[depotLineReviewLabel(order.line_review[index])]:[])]),
+    ...order.lines.map((line,index)=>[...columns.map(([key])=>key==='pickup'?(depotLinePickup(order,line)?.warehouse_name||''):line[key]),lineRemarks(order,line),line.sap,line.available_mt,depotRequestLabel(line),...(reviewed?[depotLineReviewLabel(order.line_review[index])]:[])]),
     ['Total tonnage (MT)',Number(order.total_mt)]];
   download(makeSheet(rows,{tableStart:5}),depotOrderNumber(order)+'.xlsx');
 }
@@ -1307,7 +1385,9 @@ dialog.addEventListener('submit',async event=>{
   event.preventDefault();
   const submitter=event.submitter;
   if(!submitter||submitter.disabled||form.inert) return;
-  const order=remarksEditing, sendBack=submitter.value==='return';
+  const order=remarksEditing, sendBack=submitter.value==='return', excel=submitter.value==='excel';
+  const pickups=pickupChanges(form,order);
+  if(excel&&!pickups.length) {exportDepotExcel(order.id);return;}
   const decisions=reviewDecisions(form);
   if(sendBack&&!decisions.includes('rejected')) return;
   const values=new FormData(form);
@@ -1318,19 +1398,34 @@ dialog.addEventListener('submit',async event=>{
   const actions=dialog.querySelector('.modal-actions');
   actions.inert=true;
   const generation=workspaceGeneration;
+  let committed=false;
   try {
-    if(changedReview||sendBack) await saveDepotReview(order,decisions,sendBack,changedRemarks?remarks:undefined);
+    if(pickups.length) await saveDepotPickups(order,pickups,changedReview||sendBack?decisions:null,sendBack,changedRemarks?remarks:undefined);
+    else if(changedReview||sendBack) await saveDepotReview(order,decisions,sendBack,changedRemarks?remarks:undefined);
     else if(changedRemarks) await saveDepotRemarks(order,remarks);
+    committed=Boolean(pickups.length||changedReview||sendBack||changedRemarks);
     if(generation!==workspaceGeneration) return;
     const latest=await fetchDepotOrders();
     if(generation!==workspaceGeneration) return;
     orders=latest;
     refreshParts();
     if(form.isConnected) depotOrderDetail(order.id);
-    toast(sendBack?'Order sent back for adjustment.':canReviewOrder(order)?'Item review saved.':'Remarks saved.');
+    if(excel&&latest.some(item=>item.id===order.id)) exportDepotExcel(order.id);
+    toast(sendBack?'Order sent back for adjustment.':pickups.length?'Pickup points and item changes saved.':canReviewOrder(order)?'Item review saved.':'Remarks saved.');
   } catch(error) {
+    if(generation!==workspaceGeneration||!form.isConnected) return;
+    if(committed) {
+      dialog.close();
+      toast('Changes saved. Refresh the order list to view the saved order or download it.');
+      return;
+    }
+    let message=error.message;
+    if(pickups.length) {
+      try { await refreshPickupStock(form,generation); }
+      catch { message+=' The latest warehouse balances could not be retrieved.'; }
+    }
     const status=form.querySelector('[data-remarks-status]');
-    if(form.isConnected) {status.hidden=false;status.textContent=error.message;}
+    if(form.isConnected) {status.hidden=false;status.textContent=message;}
   } finally {form.inert=false;actions.inert=false;}
 });
 
@@ -1848,7 +1943,6 @@ const actions={
   'depot-show-totals':()=>{if(canChangeDepotStatus()){showOutstandingDepotTotals=true;render(true);}},
   'depot-clear-outstanding':()=>{view.depotOutstanding=outstandingFilters();render(true);},
   'depot-clear-filters':()=>{view.depotOrders=depotFilters();render(true);},
-  'depot-excel':target=>exportDepotExcel(target.dataset.id),
   'depot-new':()=>void depotOrderEditor(),
   'depot-revise':target=>void depotOrderEditor(orders.find(order=>order.id===target.dataset.id),true),
   'depot-edit':target=>{
