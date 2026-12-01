@@ -1311,19 +1311,31 @@ function settings() {
 
 let importDraft=null;
 const columnsForImport=[
-  ['code','Material Code',['materialcode','code']],['sap','SAP Name',['sapname','sap']],
-  ['product','Product Name',['productname','product']],['pack','Packaging',['packaging','pack']],
-  ['warehouse','Warehouse',['warehouse','warehousename']],['balance','Balance',['balance','balanceinmt','balancemt']],
-  ['statusComment','Status/Comments',['statuscomments','statuscomment','status','comments']],
+  ['code','Material Code',['materialcode','code']],
+  ['sap','SAP Name',['sapname','sap']],
+  ['product','Product Name',['productname','product']],
+  ['warehouse','Warehouse',['warehouse','warehousename']],
+  ['packSize','Packaging Size',['packagingsize','packsize']],
+  ['packUnit','Packaging Unit',['packagingunit','packunit']],
+  ['unitWeightKg','Weight per Item (kg)',['weightperitemkg','unitweightkg']],
+  ['density','Density (kg/L)',['densitykgl','density']],
+  ['pack','Packaging Description',['packagingdescription','packaging','pack']],
+  ['packageCount','Packages in Stock',['packagesinstock','packagecount']],
+  ['balance','Balance (MT)',['balance','balanceinmt','balancemt']],
+  ['stockStatus','Stock Status',['stockstatus','status']],
+  ['comment','Comments',['comments','comment']],
 ];
 const uploadHeader=columnsForImport.map(([,label])=>label);
 const normalHeader=value=>String(value??'').toLowerCase().replace(/[^a-z0-9]/g,'');
+const importNumber=value=>/^[-+]?\d{1,3}(,\d{3})+(\.\d+)?$/.test(value)?value.replaceAll(',',''):value;
 function reviewImport(raw,latest) {
   const columns=raw[0]?.map(normalHeader)||[];
   const index=Object.fromEntries(columnsForImport.map(([key,,aliases])=>[key,columns.findIndex(name=>aliases.includes(name))]));
-  const missing=columnsForImport.filter(([key])=>index[key]<0).map(([,label])=>label);
+  const missing=columnsForImport.slice(0,4).filter(([key])=>index[key]<0).map(([,label])=>label);
+  if(index.pack<0&&(index.packSize<0||index.packUnit<0)) missing.push('Packaging Description or Packaging Size and Packaging Unit');
+  if(index.balance<0&&index.packageCount<0) missing.push('Balance (MT) or Packages in Stock');
   if(missing.length) throw Error('Missing columns: '+missing.join(', ')+'.');
-  const commentIndex=columns.findIndex(name=>name==='comments'||name==='comment');
+  const legacyStatusIndex=columns.findIndex(name=>name==='statuscomments'||name==='statuscomment');
   const data=raw.slice(1).map((row,i)=>({row,line:i+2})).filter(({row})=>row.some(value=>String(value??'').trim()));
   if(!data.length) throw Error('The file contains headers but no stock records.');
   if(data.length>10000) throw Error('The demo accepts up to 10,000 rows per import.');
@@ -1340,13 +1352,38 @@ function reviewImport(raw,latest) {
     if(!values.code) errors.push('Missing material code');
     if(!values.sap) errors.push('Missing SAP name');
     if(!values.product) errors.push('Missing product name');
-    if(!values.pack) errors.push('Missing packaging');
     if(!warehouse) errors.push('Unrecognized warehouse');
-    const balance=/^[-+]?\d{1,3}(,\d{3})+(\.\d+)?$/.test(values.balance)?values.balance.replaceAll(',',''):values.balance;
-    if(!nonNegative(balance)) errors.push('Invalid balance');
-    const [candidate,...rest]=values.statusComment.split(/\s*[|:]\s*/);
-    const status=statusMap.get(candidate.toLowerCase())||'Available';
-    const comment=commentIndex>=0&&commentIndex!==index.statusComment ? String(row[commentIndex]??'').trim() : statusMap.has(candidate.toLowerCase()) ? rest.join(' | ') : values.statusComment;
+    for(const key of ['packSize','unitWeightKg','density','packageCount','balance']) values[key]=importNumber(values[key]);
+    values.packUnit=values.packUnit.toLowerCase();
+    const hasPackaging=Boolean(values.packSize||values.packUnit||values.unitWeightKg||values.density);
+    let balance=values.balance;
+    if(hasPackaging) {
+      const {packSize:size,packUnit:unit,unitWeightKg:weightKg,density,packageCount}=values;
+      const packaging={size,unit,weightKg,density};
+      if(!stockPackagingUnits.includes(unit)) errors.push('Packaging unit must be ml, kg, g or qty');
+      else if(stockPackagingMt(packaging,0)===null) {
+        const extra=unit==='qty'?' and weight per item (kg)':unit==='ml'?' and density (kg/L)':'';
+        errors.push('Enter a valid packaging size'+extra);
+      } else if(packageCount!=='') {
+        const mt=stockPackagingMt(packaging,packageCount);
+        if(mt===null) errors.push('Packages in stock must be a whole number of zero or more');
+        else {
+          if(balance!==''&&(!nonNegative(balance)||round(Number(balance))!==round(mt))) {
+            errors.push('Balance (MT) does not match the package count');
+          }
+          balance=round(mt);
+        }
+      }
+    } else {
+      if(!values.pack) errors.push('Enter packaging size and unit or a packaging description');
+      if(values.packageCount!=='') errors.push('Packages in stock requires packaging size and unit');
+    }
+    if(!nonNegative(balance)||!Number.isFinite(round(Number(balance)))) errors.push('Invalid balance');
+    const legacy=String(row[legacyStatusIndex]??'').trim();
+    const [candidate,...rest]=(values.stockStatus||legacy).split(/\s*[|:]\s*/);
+    const recognized=statusMap.get(candidate.toLowerCase());
+    const status=recognized||'Available';
+    const comment=values.comment||(recognized?rest.join(' | '):values.stockStatus||legacy);
     const existing=stocked.get(values.code+'|'+warehouse);
     return {line,errors,warehouseInput:values.warehouse,existing:existing?.id,existingMaterial:existingCodes.has(values.code),values:{...values,balance,warehouse,status,comment}};
   });
@@ -1355,7 +1392,9 @@ function reviewImport(raw,latest) {
 }
 function importEntry() {
   openModal('Import Daily Stock','Upload an Excel workbook or CSV file. Review the preview before applying any changes.',
-    `<form id="import-form" class="form-grid"><div class="full">${field('Stock file',input('file','','file','accept=".xlsx,.csv,.tsv" required'),'Required columns are included in the template.')}</div>${statusBox}</form><div class="toolbar">${button('Download CSV Template','download','template')}${button('Import History','history','import-history')}</div>`,modalButtons('Preview Import','import-form'));
+    `<form id="import-form" class="form-grid"><div class="full">
+    ${field('Stock file',input('file','','file','accept=".xlsx,.csv,.tsv" required'),'For packaged stock, enter the package size, unit, and number of packages to calculate MT. Qty requires weight per item in kg. Ml requires density in kg/L. For bulk stock, use Packaging Description and Balance (MT).')}
+    </div>${statusBox}</form><div class="toolbar">${button('Download CSV Template','download','template')}${button('Import History','history','import-history')}</div>`,modalButtons('Preview Import','import-form'));
 }
 function showImportPreview(file,raw,lines) {
   const valid=lines.filter(row=>!row.errors.length), failed=lines.length-valid.length;
