@@ -40,6 +40,15 @@ export async function signOut() {
   }
 }
 
+const depotValidationMessages=new Set([
+  'Order changed. Reopen it before saving','Order status changed or order unavailable','Order item changed',
+  'Reject at least one item to return the order','Adjust every rejected item before resubmitting',
+  'Only rejected items can be adjusted','Change the quantity or select another item for each rejected line',
+  'Combine duplicate materials on one line','Use item review to return an order and resubmission to reopen it',
+  'Approve every reviewed item before sending the order','Only rejected items can be adjusted on a returned order',
+  'Move this reviewed order back to Pending before editing items',
+]);
+
 function checked(result) {
   if(result.error) {
     if(['PGRST205','42P01'].includes(result.error.code)) throw Error('The stock database setup is pending. Ask your administrator to apply the migration.');
@@ -51,6 +60,7 @@ function checked(result) {
     if(result.error.code==='23514'&&result.error.message==='Assign a depot number before placing an order') {
       throw Error('This depot needs a number before it can place an order. Ask your administrator to add the depot number to the supervisor account.');
     }
+    if(result.error.code==='23514'&&depotValidationMessages.has(result.error.message)) throw Error(result.error.message+'.');
     if(result.error.code==='23514') throw Error('The database rejected this change. Reload the record and try again.');
     throw Error('The stock service could not complete the request. Try again shortly.');
   }
@@ -114,7 +124,7 @@ export async function fetchDepotCatalog() {
 export async function fetchDepotOrders() {
   const orders=[];
   for(let offset=0;;offset+=100) {
-    const page=checked(await client.from('depot_orders').select('id,order_number,depot_number,depot_sequence,depot,submitted_by,created_at,lines,total_mt,status,status_changed_at,remarks')
+    const page=checked(await client.from('depot_orders').select('id,user_id,order_number,depot_number,depot_sequence,depot,submitted_by,created_at,lines,total_mt,status,status_changed_at,remarks,line_review,review_version')
       .order('order_number',{ascending:false}).range(offset,offset+99));
     orders.push(...page);
     if(page.length<100) return orders;
@@ -125,9 +135,23 @@ export async function submitDepotOrder(requestId,lines) {
   return checked(await client.rpc('submit_depot_order',{request_id:requestId,requested_lines:lines}));
 }
 
-export async function saveManagedDepotOrder(requestId,lines,depot,edit) {
+export async function saveManagedDepotOrder(requestId,lines,depot,edit,expectedVersion) {
   return checked(await client.rpc('save_managed_depot_order',{
     request_id:requestId,requested_lines:lines,requested_depot:depot,edit_order:edit,
+    ...(edit?{expected_version:expectedVersion??0}:{}),
+  }));
+}
+
+export async function saveDepotReview(order,decisions,sendBack,remarks) {
+  return checked(await client.rpc('review_depot_order',{
+    order_id:order.id,expected_version:order.review_version??0,decisions,send_back:sendBack,
+    ...(remarks?{expected_remarks:order.remarks||[],new_remarks:remarks}:{}),
+  }));
+}
+
+export async function resubmitDepotOrder(order,replacements) {
+  return checked(await client.rpc('resubmit_depot_order',{
+    order_id:order.id,expected_version:order.review_version??0,replacements,
   }));
 }
 

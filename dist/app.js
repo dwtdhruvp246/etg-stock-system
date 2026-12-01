@@ -1,6 +1,6 @@
 import {bindInlineSelect} from './search-select.js';
 import {zone,operator,warehouseName,partyName,directoryKinds,statuses,movements,cols,docFields,stockCols,today,stamp,round,numeric,nonNegative,isLow,isOut,stockStatus,records,stockAt,isTransfer,isRepacking,isProductionBatch,matchesMovement,canMoveBulk,canOpenStock,packageKg,liquidPackageKg,normalizeStockUnit,stockPackagingUnits,stockPackaging,stockPackagingMt,repackWeight,calculate,varianceTone,saveStock,saveTransaction,saveDirectoryEntry,archiveDirectoryEntry,updateTransactionDetails,voidTransaction,audit,uid,setOperator,emptyStockState} from './model.js?v=depot-liquid-mt-1';
-import {AccessError,account,restoreSession,signIn,signOut,accessRole,fetchStock,writeStock,depotAssignment,fetchDepotDirectory,fetchDepotCatalog,fetchDepotOrders,submitDepotOrder,saveManagedDepotOrder,changeDepotOrderStatus,deleteDepotOrder,saveDepotRemarks,DepotShortageError} from './backend.js?v=depot-liquid-mt-1';
+import {AccessError,account,restoreSession,signIn,signOut,accessRole,fetchStock,writeStock,depotAssignment,fetchDepotDirectory,fetchDepotCatalog,fetchDepotOrders,submitDepotOrder,saveManagedDepotOrder,changeDepotOrderStatus,deleteDepotOrder,saveDepotRemarks,saveDepotReview,resubmitDepotOrder,DepotShortageError} from './backend.js?v=depot-item-review-1';
 import {readTable,makeCsv,makeSheet,makePdf,download} from './files.js?v=depot-remarks-1';
 
 const icons={
@@ -27,6 +27,7 @@ const icons={
   up:'<path d="m6 14 6-6 6 6"/>',down:'<path d="m6 10 6 6 6-6"/>',
   edit:'<path d="m13 6 5 5M4 20l1-5L16 4a2 2 0 0 1 3 0l1 1a2 2 0 0 1 0 3L9 19l-5 1z"/>',
   history:'<path d="M3 12a9 9 0 1 0 2.2-5.9L3 9m0-5v5h5m4-2v5l3 2"/>',
+  check:'<path d="m4 12 5 5L20 6"/>',
   x:'<path d="m6 6 12 12M18 6 6 18"/>',truck:'<path d="M2 6h12v11H2zM14 10h4l4 4v3h-8"/><circle cx="6" cy="18" r="2" fill="white"/><circle cx="18" cy="18" r="2" fill="white"/>',
   settings:'<circle cx="12" cy="12" r="3"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3M5 5l2 2m10 10 2 2M19 5l-2 2M7 17l-2 2"/>',
   calendar:'<rect x="4" y="6" width="16" height="14" rx="2"/><path d="M8 3v5m8-5v5M4 10h16"/>',
@@ -53,9 +54,10 @@ const canSeeStock=(access=role)=>['full_access','view_only','stock_manager','dep
 const canChangeDepotStatus=()=>isFullAccess()||role==='depot_manager';
 const canPlaceDepotOrder=()=>isFullAccess()||(role==='depot_only'&&assignedDepotNumber!=null);
 const roleLabels={full_access:'Full Access',view_only:'View Only',depot_only:'Depot Only',depot_manager:'Depot Manager',stock_manager:'Stock Manager'};
-const depotStatuses=[['pending','Pending'],['preparing','Preparing'],['sent','Sent'],['received','Received']];
+const depotStatuses=[['pending','Pending'],['preparing','Preparing'],['returned','Sent back for adjustment'],['sent','Sent'],['received','Received']];
+const depotLineReviewLabel=decision=>decision==='approved'?'Approved':decision==='rejected'?'Rejected':'Awaiting review';
 const depotStatusLabel=status=>depotStatuses.find(([key])=>key===status)?.[1]||'Pending';
-const depotStatusBadge=status=>badge(depotStatusLabel(status),{pending:'amber',preparing:'purple',sent:'blue',received:'green'}[status]);
+const depotStatusBadge=status=>badge(depotStatusLabel(status),{pending:'amber',preparing:'purple',returned:'red',sent:'blue',received:'green'}[status]);
 const editorActions=new Set(['import','confirm-import','template','new-stock','edit-stock','archive-ask','directory-editor','directory-archive','new-tx','history-tx','variance-settings','tx-edit','tx-void','export-stock','export-tx','report-export']);
 const allowedAction=action=>!editorActions.has(action)||canWrite();
 const button=(label,name,action,{primary=false,data='',attrs=''}={})=>!allowedAction(action)?'':`<button type="button" class="btn${primary?' primary':''}" data-action="${action}" ${data} ${attrs}>${name?icon(name):''}${esc(label)}</button>`;
@@ -647,7 +649,7 @@ function historyChanges(fields,before,after) {
     return `<div><dt>${esc(label)}</dt><dd>${before?`${esc(previous||'—')} → `:''}${esc(current||'—')}</dd></div>`;
   }).join('');
 }
-function historyEntry({row,stock,transaction}) {
+function historyEntry({row,stock,transaction},interactive=true) {
   const tx=transaction?.after||transaction?.before;
   const voided=transaction?.action==='Transaction voided'||stock?.action==='Transaction reversal';
   const edited=transaction?.action==='Transaction details updated';
@@ -677,20 +679,23 @@ function historyEntry({row,stock,transaction}) {
     <span class="history-amount"><strong class="${change?(delta>0?'positive':'negative'):''}">${amount}</strong>${numeric(balance)?`<small>Warehouse balance ${fmt(balance)} MT</small>`:''}</span>
     <span class="history-chevron">${icon('chevron-right')}</span></summary>
     <div class="history-detail">${notes.map(note=>`<p>${esc(note)}</p>`).join('')}${changes?`<dl>${changes}</dl>`:''}
-    ${movement?link('View transaction '+movement,'tx-detail',safeId(movement)):''}${!movement&&!changes&&!notes.length?'<p>No additional details recorded.</p>':''}</div></details>`;
+    ${movement?(interactive?link('View transaction '+movement,'tx-detail',safeId(movement)):esc(movement)):''}${!movement&&!changes&&!notes.length?'<p>No additional details recorded.</p>':''}</div></details>`;
+}
+function historyTimeline(events,interactive=true) {
+  const days=new Map();
+  for(const entry of stockHistoryEntries(events)) {
+    const day=Number.isFinite(Date.parse(entry.row.at))?getDay(entry.row.at):'';
+    if(!days.has(day)) days.set(day,[]);
+    days.get(day).push(historyEntry(entry,interactive));
+  }
+  return Array.from(days,([day,entries])=>`<section class="history-day"><h3>${day?dayText(day):'Date unavailable'}</h3><div class="history-list">${entries.join('')}</div></section>`).join('');
 }
 function history(code,warehouse='',confirmation='') {
   const events=db.audit.filter(row=>row.code===code);
   const item=warehouse?stockAt(db,code,warehouse):null;
   const product=item?.product || db.stock.find(row=>row.code===code)?.product || events[0]?.product || '';
   const addTransaction=item?button('New Transaction','plus','history-tx',{primary:true,data:`${safeId(code)} ${safeId(warehouse,'warehouse')}`}):'';
-  const days=new Map();
-  for(const entry of stockHistoryEntries(events)) {
-    const day=Number.isFinite(Date.parse(entry.row.at))?getDay(entry.row.at):'';
-    if(!days.has(day)) days.set(day,[]);
-    days.get(day).push(historyEntry(entry));
-  }
-  const timeline=Array.from(days,([day,entries])=>`<section class="history-day"><h3>${day?dayText(day):'Date unavailable'}</h3><div class="history-list">${entries.join('')}</div></section>`).join('');
+  const timeline=historyTimeline(events);
   const onHand=total(records(db).filter(row=>row.code===code));
   openModal('Stock History',`${code} · ${product}`,
     `${confirmation?`<p class="flash success" role="status">${esc(confirmation)}</p>`:''}<div class="history-total"><div><strong>Current stock</strong><small>All warehouses</small></div><b>${fmt(onHand)} MT</b></div>
@@ -817,7 +822,16 @@ function depotOrdersPage() {
 }
 
 const depotSearchFields=[['product','Product Name'],['code','Material Code'],['sap','SAP Name']];
-const depotOrderRow=()=>`<section class="depot-entry">
+function canReviseDepotOrder(order) {
+  if(!order||order.status!=='returned'||!order.user_id||order.user_id!==account()?.id) return false;
+  if(isFullAccess()) return true;
+  if(role!=='depot_only') return false;
+  if(order.depot_number!=null) return order.depot_number===assignedDepotNumber;
+  const depotKey=value=>String(value??'').trim().toLowerCase().replace(/\s+/g,' ').replace(/ depot$/,'');
+  return Boolean(assignedDepot)&&depotKey(assignedDepot)===depotKey(order.depot);
+}
+const depotOrderRow=(revisionHeading='',index=null)=>`<section class="depot-entry" ${index==null?'':safeId(index,'original-index')}>
+  ${revisionHeading}
   <div class="form-grid three">
     ${depotSearchFields.map(([key,label])=>field(label,input(key,'','search',`data-depot-search="${key}" role="combobox" aria-autocomplete="list" aria-expanded="false" placeholder="Search ${label.toLowerCase()}" autocomplete="off"`)+
       select('item-'+key,catalog.flatMap((item,index)=>item[key]?[[index,item[key]]]:[]),'','Select item',`hidden data-depot-choice="${key}" aria-label="${label}"`))).join('')}
@@ -831,16 +845,24 @@ const depotOrderRow=()=>`<section class="depot-entry">
     ${field('Depot Physical Stock',input('physical_stock','','number','required min="0" step="0.001" max="1000000000"'))}
     ${field('Remarks',textarea('remarks','','maxlength="2000"'))}
   </div>
-  <div class="toolbar depot-entry-actions">
-    <button type="button" class="btn" data-depot-row="remove">Remove item</button>
-  </div>
+  ${index==null?'<div class="toolbar depot-entry-actions"><button type="button" class="btn" data-depot-row="remove">Remove item</button></div>':''}
 </section>`;
 
-async function depotOrderEditor(order) {
-  if(order?!isFullAccess():!canPlaceDepotOrder()) return;
+function returnedDepotRow(order,line,index) {
+  const decision=savedLineDecision(order,index);
+  const remark=lineRemarks(order,line);
+  const heading=`<div class="depot-revision-heading"><h3>${esc(line.product)}</h3>${reviewBadge(decision)}</div>
+    <p class="sub">${esc(line.code)} · ${esc(line.pack)} · ${fmt(line.quantity)} ordered · ${fmtOrderMt(line.mt)} MT</p>
+    ${remark?`<p class="depot-revision-remark">Remarks · ${esc(remark)}</p>`:''}`;
+  return decision==='rejected'?depotOrderRow(heading,index):`<section class="depot-fixed-item">${heading}</section>`;
+}
+
+async function depotOrderEditor(order,revise=false) {
+  if(revise && !canReviseDepotOrder(order)) return;
+  if(!revise && (order ? !isFullAccess() || order.status==='returned' : !canPlaceDepotOrder())) return;
   const generation=workspaceGeneration;
   const depot=order?.depot||assignedDepot;
-  const title=order?'Edit Depot Order':'New Depot Order';
+  const title=revise?'Adjust rejected items':order?'Edit Depot Order':'New Depot Order';
   openModal(title,depot,'<p role="status">Loading items…</p>');
   const itemRequest=dialog.querySelector('[role="status"]');
   try {
@@ -849,18 +871,21 @@ async function depotOrderEditor(order) {
     if(generation!==workspaceGeneration||!itemRequest.isConnected||!dialog.open) return;
     catalog=items;
     depotOrderRequest=order?.id||uid();
-    openModal(title,depot,`<form id="depot-order-form" data-edit="${Boolean(order)}">
+    openModal(title,revise?depotOrderNumber(order)+' · '+depot:depot,`<form id="depot-order-form" data-edit="${Boolean(order)}">
       ${chooseDepot?field('Depot',select('depot',depots.map(entry=>[entry.depot,depotPrefix(entry.depot_number)+' · '+entry.depot]),depot,'Select depot','required'),
         depots.length?'':'Assign a depot number to a supervisor account before placing an order.'):
-        isFullAccess()?field('Depot',input('depot',depot,'text',order.depot_number!=null?'readonly':'required maxlength="120"')):''}
-      <p class="sub">Search by product name, material code or SAP name. Enter MT when a package weight is unavailable. Confirm any stock shortfall before placing the order.</p>
-      <div id="depot-order-lines">${(order?.lines||[null]).map(()=>depotOrderRow()).join('')}</div>
-      <button type="button" class="btn" data-depot-row="add">Add item</button>
+        isFullAccess()&&!revise?field('Depot',input('depot',depot,'text',order.depot_number!=null?'readonly':'required maxlength="120"')):''}
+      <p class="sub">${revise?'Change the quantity or choose a replacement for each rejected item.':'Search by product name, material code or SAP name. Enter MT when a package weight is unavailable. Confirm any stock shortfall before placing the order.'}</p>
+      <div id="depot-order-lines">${(order?.lines||[null]).map((line,index)=>revise?returnedDepotRow(order,line,index):depotOrderRow()).join('')}</div>
+      ${revise?'':'<button type="button" class="btn" data-depot-row="add">Add item</button>'}
       <p class="depot-total">Total tonnage <strong id="depot-total">0.00 MT</strong></p>${statusBox}
-    </form>`,modalButtons(order?'Save changes':'Place Order','depot-order-form'),true);
-    dialog.querySelectorAll('.depot-entry').forEach((row,index)=>{
+    </form>`,modalButtons(revise?'Resubmit Order':order?'Save changes':'Place Order','depot-order-form'),true);
+    const form=dialog.querySelector('#depot-order-form');
+    if(order) form.reviewVersion=order.review_version;
+    if(revise) form.returnedOrder=order;
+    form.querySelectorAll('.depot-entry').forEach((row,index)=>{
       setupDepotItemSearch(row);
-      const line=order?.lines[index];
+      const line=order?.lines[revise?Number(row.dataset.originalIndex):index];
       if(!line) return;
       const exact=catalog.findIndex(item=>item.code===line.code&&item.pack===line.pack);
       if(exact<0) {
@@ -955,7 +980,9 @@ function updateDepotLine(row) {
 function updateDepotTotal() {
   const form=document.getElementById('depot-order-form');
   if(!form) return;
-  const total=[...form.querySelectorAll('[name="mt"]')].reduce((sum,input)=>sum+Number(input.value),0);
+  const order=form.returnedOrder;
+  const fixedMt=order?order.lines.reduce((sum,line,index)=>sum+(order.line_review[index]==='rejected'?0:Number(line.mt)),0):0;
+  const total=[...form.querySelectorAll('[name="mt"]')].reduce((sum,input)=>sum+Number(input.value),fixedMt);
   document.getElementById('depot-total').textContent=fmtOrderMt(total)+' MT';
   dialog.querySelector('[type="submit"][form="depot-order-form"]').disabled=
     form.dataset.submitting==='true'||Boolean(form.querySelector('[name="stock_request"]:enabled:not(:checked)'));
@@ -974,7 +1001,7 @@ async function refreshDepotAvailability(form) {
 dialog.addEventListener('click',event=>{
   const button=event.target.closest('[data-depot-row]');
   const list=document.getElementById('depot-order-lines');
-  if(!canPlaceDepotOrder()||!button||!list) return;
+  if(!canPlaceDepotOrder()||!button||!list||list.closest('form').returnedOrder) return;
   if(button.dataset.depotRow==='add'&&list.children.length<100) {
     list.insertAdjacentHTML('beforeend',depotOrderRow());
     setupDepotItemSearch(list.lastElementChild).focus();
@@ -997,8 +1024,10 @@ dialog.addEventListener('submit',async event=>{
   if(form.id!=='depot-order-form') return;
   event.preventDefault();
   const button=event.submitter;
-  if(!canPlaceDepotOrder()||!button||button.disabled) return;
-  const lines=[...form.querySelectorAll('.depot-entry')].map(row=>{
+  const returned=form.returnedOrder;
+  if(!button||button.disabled||(returned?!canReviseDepotOrder(returned):!canPlaceDepotOrder())) return;
+  const rows=[...form.querySelectorAll('.depot-entry')];
+  const lines=rows.map(row=>{
     const read=name=>row.querySelector(`[name="${name}"]`).value;
     const item=selectedDepotMaterial(row);
     if(!item) return null;
@@ -1013,7 +1042,16 @@ dialog.addEventListener('submit',async event=>{
     formStatus('Select a stock item and enter a quantity and weight greater than zero.');
     return;
   }
-  if(new Set(lines.map(line=>JSON.stringify([line.code,line.pack]))).size!==lines.length) {
+  const replacements=returned?rows.map((row,i)=>({index:Number(row.dataset.originalIndex),line:lines[i]})):[];
+  if(replacements.some(({index,line})=>{
+    const original=returned.lines[index];
+    return original.code===line.code&&original.pack===line.pack&&Number(original.quantity)===line.quantity;
+  })) {
+    formStatus('Change the quantity or choose a different material for each rejected item.');
+    return;
+  }
+  const allLines=returned?lines.concat(returned.lines.filter((line,index)=>returned.line_review[index]!=='rejected')):lines;
+  if(new Set(allLines.map(line=>JSON.stringify([line.code,line.pack]))).size!==allLines.length) {
     formStatus('Combine duplicate items on one line.');
     return;
   }
@@ -1022,16 +1060,17 @@ dialog.addEventListener('submit',async event=>{
   const generation=workspaceGeneration;
   try {
     const edit=form.dataset.edit==='true';
-    const id=isFullAccess()
-      ?await saveManagedDepotOrder(depotOrderRequest,lines,new FormData(form).get('depot'),edit)
-      :await submitDepotOrder(depotOrderRequest,lines);
+    let id;
+    if(returned) id=await resubmitDepotOrder(returned,replacements);
+    else if(isFullAccess()) id=await saveManagedDepotOrder(depotOrderRequest,lines,new FormData(form).get('depot'),edit,form.reviewVersion);
+    else id=await submitDepotOrder(depotOrderRequest,lines);
     let history;
     try {
       history=await fetchDepotOrders();
     } catch {
       if(generation!==workspaceGeneration) return;
       if(form.isConnected) dialog.close();
-      toast(edit?'Order updated. Refresh the order list to see your changes.':'Order placed. Refresh the order list to see its number.');
+      toast(returned?'Order resubmitted. Refresh the order list to see its status.':edit?'Order updated. Refresh the order list to see your changes.':'Order placed. Refresh the order list to see its number.');
       return;
     }
     if(generation!==workspaceGeneration) return;
@@ -1040,7 +1079,7 @@ dialog.addEventListener('submit',async event=>{
     if(form.isConnected) depotOrderDetail(id);
     const saved=orders.find(order=>order.id===id);
     const reference=saved?depotOrderNumber(saved):'Depot order';
-    toast(reference+(edit?' updated.':' placed.'));
+    toast(reference+(returned?' resubmitted for review.':edit?' updated.':' placed.'));
   } catch(error) {
     if(error instanceof DepotShortageError) {
       try {
@@ -1057,33 +1096,127 @@ dialog.addEventListener('submit',async event=>{
   }
 });
 
+const canReviewOrder=order=>canChangeDepotStatus()&&['pending','preparing'].includes(order.status);
+const savedLineDecision=(order,index)=>order.line_review?.[index]||'pending';
+function reviewBadge(decision) {
+  return badge(depotLineReviewLabel(decision),{approved:'green',rejected:'red',pending:'grey'}[decision]);
+}
+function depotDecisionCell(order,index,editable) {
+  const decision=savedLineDecision(order,index);
+  if(!editable||!canReviewOrder(order)) return reviewBadge(decision);
+  const label=order.lines[index].product;
+  const choices=[['approved','Approve','check'],['rejected','Reject','x']];
+  return `<div class="depot-decisions" role="group" aria-label="Review ${esc(label)}" data-line-decision="${esc(decision)}">
+    ${choices.map(([value,action,glyph])=>`<button type="button" class="btn" data-action="depot-decision" data-index="${index}" data-decision="${value}" aria-label="${action} ${esc(label)}" title="${action}" aria-pressed="${decision===value}">${icon(glyph)}</button>`).join('')}
+    <span data-decision-label>${reviewBadge(decision)}</span></div>`;
+}
 function depotOrderDocument(order,editable=false) {
+  const showReview=(editable&&canReviewOrder(order))||Boolean(order.line_review?.length)||order.status==='returned';
   return `<div class="depot-document"><h2>${esc(order.depot)} · ${esc(depotOrderNumber(order))}</h2>
     <p>Placed by ${esc(order.submitted_by)} · ${esc(dateTime(order.created_at))} CAT · ${esc(depotStatusLabel(order.status))}</p>
-    <div class="table-wrap"><table><thead><tr>${depotColumns.map(([key,label])=>`<th class="${depotNumericColumn(key)}">${esc(label)}</th>`).join('')}<th>Availability at submission</th><th>Remarks</th></tr></thead>
-    <tbody>${order.lines.map((line,index)=>`<tr>${depotColumns.map(([key])=>`<td class="${depotNumericColumn(key)}">${esc(key==='mt'?fmtOrderMt(line.mt):typeof line[key]==='number'?fmt(line[key]):line[key])}${key==='product'&&line.sap?'<span class="sub">'+esc(line.sap)+'</span>':''}</td>`).join('')}
-    <td>${line.stock_request?badge('Item requested','amber'):line.available_mt!=null?esc(fmt(line.available_mt)+' MT'):'—'}</td><td class="depot-line-remarks">${editable?textarea('remark-'+index,lineRemarks(order,line),
-      `maxlength="2000" aria-label="Remarks for ${esc(line.product)}"`):esc(lineRemarks(order,line))}</td></tr>`).join('')}</tbody>
-    <tfoot><tr><th colspan="4">Total tonnage</th><td class="t-number">${fmtOrderMt(order.total_mt)} MT</td><td colspan="5"></td></tr></tfoot></table></div></div>`;
+    <div class="table-wrap"><table><thead><tr>${depotColumns.map(([key,label])=>`<th class="${depotNumericColumn(key)}">${esc(label)}</th>${key==='product'&&showReview?'<th>Item review</th>':''}`).join('')}<th>Availability at submission</th><th>Remarks</th></tr></thead>
+    <tbody>${order.lines.map((line,index)=>`<tr>${depotColumns.map(([key,label])=>{
+      let value=esc(key==='mt'?fmtOrderMt(line.mt):typeof line[key]==='number'?fmt(line[key]):line[key]);
+      if(key==='product') {
+        if(editable) value=link(line.product,'depot-item-stock',safeId(index,'index')+' aria-haspopup="dialog"');
+        if(line.sap) value+='<span class="sub">'+esc(line.sap)+'</span>';
+      }
+      return `<td data-label="${esc(label)}" class="${depotNumericColumn(key)}">${value}</td>${key==='product'&&showReview?`<td data-label="Item review">${depotDecisionCell(order,index,editable)}</td>`:''}`;
+    }).join('')}
+    <td data-label="Availability at submission">${line.stock_request?badge('Item requested','amber'):line.available_mt!=null?esc(fmt(line.available_mt)+' MT'):'—'}</td><td data-label="Remarks" class="depot-line-remarks">${editable?textarea('remark-'+index,lineRemarks(order,line),
+      `maxlength="2000" aria-label="Remarks for ${esc(line.product)}"`):esc(lineRemarks(order,line))||'—'}</td></tr>`).join('')}</tbody>
+    <tfoot><tr><th colspan="${showReview?5:4}">Total tonnage</th><td class="t-number">${fmtOrderMt(order.total_mt)} MT</td><td colspan="5"></td></tr></tfoot></table></div></div>`;
+}
+
+async function depotItemStock(target) {
+  if(!canChangeDepotStatus()||!remarksEditing) return;
+  const line=remarksEditing.lines[Number(target.dataset.index)];
+  if(!line) return;
+  const lookup=document.createElement('dialog');
+  lookup.setAttribute('aria-labelledby','depot-item-stock-title');
+  lookup.innerHTML=`<header class="modal-head"><div><h2 id="depot-item-stock-title">Item stock</h2><p>${esc(line.code)} · ${esc(line.product)}</p></div></header>
+    <div class="modal-content"><p role="status">Loading warehouse stock…</p></div><footer class="modal-actions"><form method="dialog"><button class="btn" autofocus>Back to order</button></form></footer>`;
+  dialog.append(lookup);
+  const closeLookup=()=>lookup.close();
+  dialog.addEventListener('close',closeLookup,{once:true});
+  lookup.addEventListener('close',()=>{
+    dialog.removeEventListener('close',closeLookup);
+    lookup.remove();
+    if(dialog.open&&target.isConnected) target.focus();
+  },{once:true});
+  lookup.showModal();
+  let offline=false;
+  const generation=workspaceGeneration;
+  try {
+    const latest=await fetchStock(db.revision);
+    if(!lookup.open||!lookup.isConnected||generation!==workspaceGeneration) return;
+    if(latest) displayStockUpdate(latest);
+  } catch { offline=true; }
+  if(!lookup.open||!lookup.isConnected||generation!==workspaceGeneration||!canChangeDepotStatus()) return;
+  const active=records(db);
+  const code=active.find(row=>row.code===line.code)?.code||
+    active.find(row=>row.code.toUpperCase()===line.code.toUpperCase())?.code||line.code;
+  const rows=active.filter(row=>row.code===code).sort((a,b)=>warehouseName(db,a.warehouse).localeCompare(warehouseName(db,b.warehouse)));
+  const timeline=historyTimeline(db.audit.filter(row=>row.code===code),false);
+  lookup.querySelector('.modal-content').innerHTML=`${offline?'<p class="flash warn">Showing the last loaded stock. The latest balances could not be retrieved.</p>':''}
+    <div class="history-total"><div><strong>Current stock</strong><small>All warehouses</small></div><b>${fmt(total(rows))} MT</b></div>
+    <section class="depot-warehouse-list"><h3>Stock by warehouse</h3>${rows.length?`<dl>${rows.map(row=>`<div><dt>${esc(warehouseName(db,row.warehouse))}</dt><dd>${fmt(row.balance)} MT</dd></div>`).join('')}</dl>`:'<p class="sub">No active warehouse stock for this item.</p>'}</section>
+    <details class="depot-stock-history"><summary>Stock history</summary>${timeline||'<p class="sub">No stock history for this item yet.</p>'}</details>`;
 }
 function depotOrderDetail(id) {
   const order=orders.find(order=>order.id===id);
   if(!order) return;
   const data=safeId(id);
   const manager=canChangeDepotStatus();
+  const review=canReviewOrder(order);
+  const revise=canReviseDepotOrder(order)?button('Adjust rejected items','edit','depot-revise',{primary:true,data}):'';
   const actions=(manager?button('Excel','download','depot-excel',{data}):'')+(isFullAccess()?button('Print','report','depot-print',{data})+
-    button('Save PDF','download','depot-pdf',{data})+button('Edit',null,'depot-edit',{data})+
+    button('Save PDF','download','depot-pdf',{data})+(order.status!=='returned'?button('Edit',null,'depot-edit',{data}):'')+
     button('Delete',null,'depot-delete',{data}):'');
   const canReceive=role==='depot_only'&&order.status==='sent';
-  const statusChoices=canReceive?[['received','Received']]:depotStatuses;
-  const statusForm=(canReceive||canChangeDepotStatus())?`<form id="depot-status-form" ${data} ${safeId(order.status,'status')}>
+  const hasReview=Boolean(order.line_review?.length);
+  const waitingOnReview=hasReview&&order.lines.some((line,i)=>savedLineDecision(order,i)!=='approved');
+  const statusChoices=canReceive?[['received','Received']]:depotStatuses.filter(([value])=>value!=='returned'&&(!waitingOnReview||!['sent','received'].includes(value)));
+  const statusForm=(canReceive||manager)&&order.status!=='returned'?`<form id="depot-status-form" ${data} ${safeId(order.status,'status')}>
     ${field('Order status',select('status',statusChoices,canReceive?'received':order.status))}
-    <button class="btn primary" type="submit">${canReceive?'Mark as received':'Update status'}</button>${statusBox}</form>`:'';
+    <button class="btn primary" type="submit">${canReceive?'Mark as received':'Update status'}</button><small class="sub" data-status-help hidden>Save your item changes before updating the status.</small>${statusBox}</form>`:'';
   remarksEditing=manager?order:null;
   const details=manager?`<form id="depot-remarks-form">${depotOrderDocument(order,true)}
     <p data-remarks-status role="status" hidden></p></form>`:depotOrderDocument(order);
-  const save=manager?'<button type="submit" form="depot-remarks-form" class="btn primary">Save remarks</button>':'';
-  openModal('Depot Order','',details+statusForm,button('Close',null,'close')+actions+save,true);
+  const save=manager?`<button type="submit" form="depot-remarks-form" class="btn primary">${review?'Save review':'Save remarks'}</button>`:'';
+  const sendBack=review?'<button type="submit" form="depot-remarks-form" class="btn" value="return" hidden>Send back for adjustment</button>':'';
+  openModal('Depot Order','',details+statusForm,button('Close',null,'close')+actions+save+sendBack+revise,true);
+  if(review) updateReviewControls();
+}
+function reviewDecisions(form) {
+  return Array.from(form.querySelectorAll('[data-line-decision]'),el=>el.dataset.lineDecision);
+}
+function updateReviewControls() {
+  const form=dialog.querySelector('#depot-remarks-form');
+  const back=dialog.querySelector('button[value="return"]');
+  if(!form||!remarksEditing) return;
+  const decisions=reviewDecisions(form);
+  if(back) back.hidden=!decisions.includes('rejected');
+  form.querySelector('[data-remarks-status]').hidden=true;
+  const statusButton=dialog.querySelector('#depot-status-form button[type="submit"]');
+  if(statusButton) {
+    const dirty=decisions.some((decision,i)=>decision!==savedLineDecision(remarksEditing,i))||
+      remarksEditing.lines.some((line,i)=>form.elements['remark-'+i].value!==lineRemarks(remarksEditing,line));
+    statusButton.disabled=dirty;
+    dialog.querySelector('[data-status-help]').hidden=!dirty;
+  }
+}
+dialog.addEventListener('input',event=>{
+  if(event.target.form?.id==='depot-remarks-form') updateReviewControls();
+});
+function setDepotDecision(target) {
+  const form=target.closest('#depot-remarks-form');
+  if(!form||form.inert||!remarksEditing||!canReviewOrder(remarksEditing)) return;
+  const group=target.closest('[data-line-decision]');
+  group.dataset.lineDecision=target.dataset.decision;
+  for(const button of group.querySelectorAll('button')) button.setAttribute('aria-pressed',String(button===target));
+  group.querySelector('[data-decision-label]').innerHTML=reviewBadge(target.dataset.decision);
+  updateReviewControls();
 }
 
 dialog.addEventListener('submit',async event=>{
@@ -1143,9 +1276,10 @@ function exportDepotOrder(id,format) {
     try {window.print();} finally {sheet.remove();}
     return;
   }
+  const reviewed=Boolean(order.line_review?.length);
   const rows=[
-    [...depotColumns.map(([,label])=>label),'Stock request'],
-    ...order.lines.map(line=>[...depotColumns.map(([key])=>line[key]),line.stock_request?'Item requested':'']),
+    [...depotColumns.map(([,label])=>label),'Stock request',...(reviewed?['Review']:[])],
+    ...order.lines.map((line,index)=>[...depotColumns.map(([key])=>line[key]),line.stock_request?'Item requested':'',...(reviewed?[depotLineReviewLabel(order.line_review[index])]:[])]),
     ['Total tonnage','','','',fmtOrderMt(order.total_mt)+' MT'],
   ];
   const title=`${depotOrderNumber(order)} · ${order.depot}`;
@@ -1160,9 +1294,10 @@ function exportDepotExcel(id) {
   if(!order) return;
   const columns=[['code','Material Code'],['product','Product'],['pack','Packaging Type (UOM)'],['quantity','Quantity'],
     ['mt','MT'],['average_sales','Average Sales (Daily)'],['system_stock','System Stock'],['physical_stock','Physical Stock']];
+  const reviewed=Boolean(order.line_review?.length);
   const rows=[['Depot',order.depot],['Order',depotOrderNumber(order)],['Date and time (CAT)',dateTime(order.created_at)],
-    ['Status',depotStatusLabel(order.status)],[],[...columns.map(([,label])=>label),'Remarks','SAP Name','Warehouse Stock at Submission (MT)','Availability'],
-    ...order.lines.map(line=>[...columns.map(([key])=>line[key]),lineRemarks(order,line),line.sap,line.available_mt,depotRequestLabel(line)]),
+    ['Status',depotStatusLabel(order.status)],[],[...columns.map(([,label])=>label),'Remarks','SAP Name','Warehouse Stock at Submission (MT)','Availability',...(reviewed?['Review']:[])],
+    ...order.lines.map((line,index)=>[...columns.map(([key])=>line[key]),lineRemarks(order,line),line.sap,line.available_mt,depotRequestLabel(line),...(reviewed?[depotLineReviewLabel(order.line_review[index])]:[])]),
     ['Total tonnage (MT)',Number(order.total_mt)]];
   download(makeSheet(rows,{tableStart:5}),depotOrderNumber(order)+'.xlsx');
 }
@@ -1171,23 +1306,32 @@ dialog.addEventListener('submit',async event=>{
   if(form.id!=='depot-remarks-form'||!canChangeDepotStatus()||!remarksEditing) return;
   event.preventDefault();
   const submitter=event.submitter;
-  if(!submitter||submitter.disabled) return;
-  submitter.disabled=true;
+  if(!submitter||submitter.disabled||form.inert) return;
+  const order=remarksEditing, sendBack=submitter.value==='return';
+  const decisions=reviewDecisions(form);
+  if(sendBack&&!decisions.includes('rejected')) return;
+  const values=new FormData(form);
+  const remarks=order.lines.map((line,index)=>({code:line.code,pack:line.pack,remarks:String(values.get('remark-'+index)||'')}));
+  const changedRemarks=remarks.some((entry,index)=>entry.remarks!==lineRemarks(order,order.lines[index]));
+  const changedReview=decisions.some((decision,index)=>decision!==savedLineDecision(order,index));
+  form.inert=true;
+  const actions=dialog.querySelector('.modal-actions');
+  actions.inert=true;
   const generation=workspaceGeneration;
   try {
-    const order=remarksEditing;
-    const values=new FormData(form);
-    const remarks=order.lines.map((line,index)=>({code:line.code,pack:line.pack,remarks:String(values.get('remark-'+index)||'')}));
-    await saveDepotRemarks(order,remarks);
-    const history=await fetchDepotOrders();
+    if(changedReview||sendBack) await saveDepotReview(order,decisions,sendBack,changedRemarks?remarks:undefined);
+    else if(changedRemarks) await saveDepotRemarks(order,remarks);
     if(generation!==workspaceGeneration) return;
-    orders=history;
+    const latest=await fetchDepotOrders();
+    if(generation!==workspaceGeneration) return;
+    orders=latest;
+    refreshParts();
     if(form.isConnected) depotOrderDetail(order.id);
-    toast('Remarks saved.');
+    toast(sendBack?'Order sent back for adjustment.':canReviewOrder(order)?'Item review saved.':'Remarks saved.');
   } catch(error) {
     const status=form.querySelector('[data-remarks-status]');
-    if(form.isConnected) { status.hidden=false; status.textContent=error.message; }
-  } finally {submitter.disabled=false;}
+    if(form.isConnected) {status.hidden=false;status.textContent=error.message;}
+  } finally {form.inert=false;actions.inert=false;}
 });
 
 function txEditor(fromHistory=null) {
@@ -1706,12 +1850,15 @@ const actions={
   'depot-clear-filters':()=>{view.depotOrders=depotFilters();render(true);},
   'depot-excel':target=>exportDepotExcel(target.dataset.id),
   'depot-new':()=>void depotOrderEditor(),
+  'depot-revise':target=>void depotOrderEditor(orders.find(order=>order.id===target.dataset.id),true),
   'depot-edit':target=>{
     const order=orders.find(item=>item.id===target.dataset.id);
     if(order) void depotOrderEditor(order);
   },
   'depot-delete':target=>void removeDepotOrder(target),
   'depot-detail':target=>depotOrderDetail(target.dataset.id),
+  'depot-decision':setDepotDecision,
+  'depot-item-stock':target=>void depotItemStock(target),
   'depot-pdf':target=>exportDepotOrder(target.dataset.id,'pdf'),
   'depot-print':target=>exportDepotOrder(target.dataset.id,'print'),
   'tx-detail':target=>txDetail(target.dataset.id),

@@ -236,8 +236,12 @@ details .form-grid{margin-top:10px}
 .production-row{align-items:end}
 .production-row>button{justify-self:start}
 
-.depot-entry{border:1px solid var(--line,#d8e0ea);border-radius:8px;padding:12px;margin-block:12px}
+.depot-entry,.depot-fixed-item{border:1px solid var(--line,#d8e0ea);border-radius:8px;padding:12px;margin-block:12px}
 .depot-entry-actions{margin-top:10px}
+.depot-revision-heading{display:flex;align-items:center;gap:8px;flex-wrap:wrap;overflow-wrap:anywhere}
+.depot-revision-heading+.sub{margin-top:4px}
+.depot-entry .depot-revision-heading~.form-grid{margin-top:12px}
+.depot-revision-remark{margin-top:5px;font-size:12px;overflow-wrap:anywhere}
 .depot-availability{margin:0}
 .depot-shortage{display:flex;align-items:center;gap:8px;font-size:13px;font-weight:650;color:#394b65}
 .depot-shortage input{width:auto;min-height:0;margin:0}
@@ -288,3 +292,28 @@ details .form-grid{margin-top:10px}
 
 .depot-line-remarks{min-width:210px;max-width:360px;white-space:pre-wrap;overflow-wrap:anywhere}
 .depot-line-remarks textarea{display:block;white-space:pre-wrap}
+
+.depot-decisions{display:grid;grid-template-columns:repeat(2,34px);gap:4px;align-items:center}
+.depot-decisions .btn{min-height:34px;padding:6px}
+.depot-decisions [data-decision-label]{grid-column:1/-1}
+.depot-decisions [data-decision="approved"][aria-pressed="true"]{background:#e6f5eb;color:var(--green);border-color:#85b99b}
+.depot-decisions [data-decision="rejected"][aria-pressed="true"]{background:#fcebed;color:var(--red);border-color:#d29096}
+.depot-warehouse-list dl{margin:8px 0 0}
+.depot-warehouse-list dl>div{display:flex;justify-content:space-between;align-items:baseline;gap:10px;padding:9px 0;border-bottom:1px solid var(--border)}
+.depot-warehouse-list dt{overflow-wrap:anywhere}
+.depot-warehouse-list dd{margin:0;white-space:nowrap;font-weight:650;font-variant-numeric:tabular-nums}
+.depot-stock-history>summary{padding:3px}
+.depot-stock-history .history-day{margin-top:12px}
+@media screen and (max-width:640px){
+  dialog .depot-document .table-wrap{max-height:none;overflow:visible;margin-top:10px}
+  dialog .depot-document table,dialog .depot-document tbody,dialog .depot-document tfoot{display:block;width:100%;min-width:0}
+  dialog .depot-document thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+  dialog .depot-document tbody tr{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 10px;border:1px solid var(--border);border-radius:8px;padding:10px;margin-bottom:8px}
+  dialog .depot-document tbody td{display:block;min-width:0;max-width:none;padding:0;border:none;text-align:left;white-space:normal;overflow-wrap:anywhere}
+  dialog .depot-document td::before{display:block;content:attr(data-label);font-size:10px;color:var(--muted)}
+  dialog .depot-document td[data-label="Item"],dialog .depot-document td[data-label="Remarks"]{grid-column:1/-1}
+  dialog .depot-document td[data-label="Item review"]{grid-column:1/-1}
+  .depot-decisions{display:flex}
+  dialog .depot-document tfoot tr{display:flex;justify-content:space-between;align-items:baseline}
+  dialog .depot-document tfoot td:last-child{display:none}
+}
