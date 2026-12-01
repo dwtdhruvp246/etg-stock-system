@@ -1372,11 +1372,12 @@ function exportDepotExcel(id) {
   if(!order) return;
   const columns=[['code','Material Code'],['product','Product'],['pickup','Pickup Point'],['pack','Packaging Type (UOM)'],['quantity','Quantity'],
     ['mt','MT'],['average_sales','Average Sales (Daily)'],['system_stock','System Stock'],['physical_stock','Physical Stock']];
+  const mtColumn=columns.findIndex(([key])=>key==='mt');
   const reviewed=Boolean(order.line_review?.length);
   const rows=[['Depot',order.depot],['Order',depotOrderNumber(order)],['Date and time (CAT)',dateTime(order.created_at)],
     ['Status',depotStatusLabel(order.status)],[],[...columns.map(([,label])=>label),'Remarks','SAP Name','Warehouse Stock at Submission (MT)','Availability',...(reviewed?['Review']:[])],
     ...order.lines.map((line,index)=>[...columns.map(([key])=>key==='pickup'?(depotLinePickup(order,line)?.warehouse_name||''):line[key]),lineRemarks(order,line),line.sap,line.available_mt,depotRequestLabel(line),...(reviewed?[depotLineReviewLabel(order.line_review[index])]:[])]),
-    ['Total tonnage (MT)',Number(order.total_mt)]];
+    ['Total tonnage (MT)',...Array(mtColumn-1).fill(''),Number(order.total_mt)]];
   download(makeSheet(rows,{tableStart:5}),depotOrderNumber(order)+'.xlsx');
 }
 dialog.addEventListener('submit',async event=>{
