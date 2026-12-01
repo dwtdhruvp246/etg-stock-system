@@ -1,6 +1,6 @@
 import {bindInlineSelect} from './search-select.js';
 import {zone,operator,warehouseName,partyName,directoryKinds,statuses,movements,cols,docFields,stockCols,today,stamp,round,numeric,nonNegative,isLow,isOut,stockStatus,records,stockAt,isTransfer,isRepacking,isProductionBatch,matchesMovement,canMoveBulk,canOpenStock,packageKg,stockPackagingUnits,stockPackaging,stockPackagingMt,repackWeight,calculate,varianceTone,saveStock,saveTransaction,saveDirectoryEntry,archiveDirectoryEntry,updateTransactionDetails,voidTransaction,audit,uid,setOperator,emptyStockState} from './model.js?v=shared-depot-stock-1';
-import {AccessError,account,restoreSession,signIn,signOut,accessRole,fetchStock,writeStock,depotAssignment,fetchDepotCatalog,fetchDepotOrders,submitDepotOrder,saveManagedDepotOrder,changeDepotOrderStatus,deleteDepotOrder,saveDepotRemarks} from './backend.js?v=shared-depot-stock-1';
+import {AccessError,account,restoreSession,signIn,signOut,accessRole,fetchStock,writeStock,depotAssignment,fetchDepotCatalog,fetchDepotOrders,submitDepotOrder,saveManagedDepotOrder,changeDepotOrderStatus,deleteDepotOrder,saveDepotRemarks,DepotShortageError} from './backend.js?v=depot-shortages-1';
 import {readTable,makeCsv,makeSheet,makePdf,download} from './files.js?v=depot-remarks-1';
 
 const icons={
@@ -728,25 +728,22 @@ function depotOrdersPage() {
     `<div class="table-wrap" tabindex="0"><table><thead><tr><th>Order</th><th>Depot</th><th>Order date and time (CAT)</th><th>Placed by</th><th class="t-number">Total tonnage</th><th>Status</th><th>Action</th></tr></thead><tbody id="depot-orders-body">${depotOrderRows()}</tbody></table></div>`;
 }
 
-const depotChoiceLabel=item=>[item.product,item.code,item.sap].filter(Boolean).join(' · ');
+const depotSearchFields=[['product','Product Name'],['code','Material Code'],['sap','SAP Name']];
 const depotOrderRow=()=>`<section class="depot-entry">
   <div class="form-grid three">
-    ${field('Item',input('','','search','data-depot-item-search role="combobox" aria-autocomplete="list" aria-expanded="false" placeholder="Product, material code or SAP name" autocomplete="off"')+
-      select('item',catalog.map((item,index)=>[index,depotChoiceLabel(item)]),'','Select item','hidden'))}
-    ${field('Product name',input('product','','text','maxlength="240"'))}
-    ${field('Material Code',input('code','','text','required maxlength="120" readonly'))}
-    ${field('SAP name',input('sap','','text','maxlength="100" readonly'))}
+    ${depotSearchFields.map(([key,label])=>field(label,input(key,'','search',`data-depot-search="${key}" role="combobox" aria-autocomplete="list" aria-expanded="false" placeholder="Search ${label.toLowerCase()}" autocomplete="off"`)+
+      select('item-'+key,catalog.flatMap((item,index)=>item[key]?[[index,item[key]]]:[]),'','Select item',`hidden data-depot-choice="${key}" aria-label="${label}"`))).join('')}
     ${field('Packaging Type (UOM)',input('pack','','text','maxlength="120" required readonly'))}
     ${field('Quantity',input('quantity','','number','required min="0.001" step="0.001" max="1000000000"'))}
     ${field('MT',input('mt','','number','required min="0.001" step="0.001" max="1000000000"'))}
     <p class="flash full depot-availability" data-depot-availability role="status" hidden></p>
+    <label class="depot-shortage full" hidden><input type="checkbox" name="stock_request"> Request the stock shortfall</label>
     ${field('Average Sales (Daily)',input('average_sales','','number','required min="0" step="0.001" max="1000000000"'))}
     ${field('Depot System Stock (QTY)',input('system_stock','','number','required min="0" step="0.001" max="1000000000"'))}
     ${field('Depot Physical Stock',input('physical_stock','','number','required min="0" step="0.001" max="1000000000"'))}
     ${field('Remarks',textarea('remarks','','maxlength="2000"'))}
   </div>
   <div class="toolbar depot-entry-actions">
-    <button type="button" class="btn" data-depot-row="unlisted">Request an unlisted item</button>
     <button type="button" class="btn" data-depot-row="remove">Remove item</button>
   </div>
 </section>`;
@@ -765,30 +762,28 @@ async function depotOrderEditor(order) {
     depotOrderRequest=order?.id||uid();
     openModal(title,depot,`<form id="depot-order-form" data-edit="${Boolean(order)}">
       ${isFullAccess()?field('Depot',input('depot',depot,'text','required maxlength="120"')):''}
-      <p class="sub">Choose a Stock Management item or request an unlisted item. Enter MT when a package weight is unavailable. Use the same unit for order quantity, daily sales and local depot stock counts.</p>
+      <p class="sub">Search by product name, material code or SAP name. Enter MT when a package weight is unavailable. Confirm any stock shortfall before placing the order.</p>
       <div id="depot-order-lines">${(order?.lines||[null]).map(()=>depotOrderRow()).join('')}</div>
       <button type="button" class="btn" data-depot-row="add">Add item</button>
       <p class="depot-total">Total tonnage <strong id="depot-total">0.00 MT</strong></p>${statusBox}
     </form>`,modalButtons(order?'Save changes':'Place Order','depot-order-form'),true);
     dialog.querySelectorAll('.depot-entry').forEach((row,index)=>{
-      const search=setupDepotItemSearch(row);
+      setupDepotItemSearch(row);
       const line=order?.lines[index];
       if(!line) return;
-      const picker=row.querySelector('[name="item"]');
       const exact=catalog.findIndex(item=>item.code===line.code&&item.pack===line.pack);
-      if(exact>=0) picker.value=String(exact);
-      else {
+      if(exact<0) {
         const current=catalog.find(item=>item.code===line.code);
         row.historicalMaterial={...line,available_mt:current?.available_mt??0,
           weight_kg:line.weight_kg??packageKg(line)};
-        picker.add(new Option(depotChoiceLabel(line)+' · order history','historical'));
-        picker.value='historical';
       }
-      search.value=picker.selectedOptions[0].text;
+      selectDepotMaterial(row,exact<0?'historical':String(exact));
       for(const name of ['quantity','average_sales','system_stock','physical_stock','remarks','mt']) {
         row.querySelector(`[name="${name}"]`).value=line[name]??'';
       }
-      updateDepotLine(row,true,true);
+      updateDepotLine(row);
+      const request=row.querySelector('[name="stock_request"]');
+      request.checked=!request.disabled&&Boolean(line.stock_request);
     });
     updateDepotTotal();
   } catch(error) {
@@ -797,51 +792,67 @@ async function depotOrderEditor(order) {
 }
 
 function setupDepotItemSearch(row) {
-  const picker=row.querySelector('[name="item"]');
-  const search=row.querySelector('[data-depot-item-search]');
-  picker.value='';
-  picker.options[0].disabled=true;
-  picker.setAttribute('aria-label','product, material code or SAP name');
-  search.removeAttribute('name');
-  bindInlineSelect(search,picker);
+  for(const [key] of depotSearchFields) {
+    const picker=row.querySelector(`[data-depot-choice="${key}"]`);
+    const search=row.querySelector(`[data-depot-search="${key}"]`);
+    picker.options[0].disabled=true;
+    bindInlineSelect(search,picker);
+    picker.addEventListener('change',()=>{
+      selectDepotMaterial(row,picker.value,picker.value?'':key);
+      updateDepotTotal();
+    });
+  }
   updateDepotLine(row);
-  return search;
+  return row.querySelector('[data-depot-search="product"]');
 }
 
 function selectedDepotMaterial(row) {
-  const selected=row.querySelector('[name="item"]').value;
+  const selected=row.dataset.item;
   if(selected==='historical') return row.historicalMaterial;
-  return selected===''?null:catalog[Number(selected)];
+  return selected?catalog[Number(selected)]:null;
 }
 
-function updateDepotLine(row,selectionChanged=false,editing=false) {
-  const field=name=>row.querySelector(`[name="${name}"]`);
-  const manual=row.dataset.unlisted==='true';
-  const item=manual?null:selectedDepotMaterial(row);
-  const search=row.querySelector('[data-depot-item-search]');
-  search.closest('label').hidden=manual;
-  field('product').closest('label').hidden=!manual;
-  field('product').required=manual;
-  field('product').disabled=!manual;
-  for(const name of ['code','sap','pack']) {
-    field(name).readOnly=!manual;
-    if(selectionChanged) field(name).value=item?.[name]??'';
+function selectDepotMaterial(row,selected,typing='') {
+  row.dataset.item=selected;
+  const item=selectedDepotMaterial(row);
+  for(const [key] of depotSearchFields) {
+    const picker=row.querySelector(`[data-depot-choice="${key}"]`);
+    const search=row.querySelector(`[data-depot-search="${key}"]`);
+    if(selected==='historical'&&item[key]&&![...picker.options].some(option=>option.value===selected)) {
+      picker.add(new Option(item[key],selected));
+    }
+    picker.value=item?.[key]?selected:'';
+    if(key!==typing) search.value=item?.[key]??'';
   }
-  row.querySelector('[data-depot-row="unlisted"]').textContent=manual?'Choose a stock item':'Request an unlisted item';
-  const kg=manual?packageKg({pack:field('pack').value}):Number(item?.weight_kg);
-  const weight=field('mt');
+  row.querySelector('[name="mt"]').value='';
+  row.querySelector('[name="pack"]').value=item?.pack??'';
+  row.querySelector('[name="stock_request"]').checked=false;
+  updateDepotLine(row);
+}
+
+function updateDepotLine(row) {
+  const item=selectedDepotMaterial(row);
+  const quantity=row.querySelector('[name="quantity"]');
+  const weight=row.querySelector('[name="mt"]');
+  const kg=Number(item?.weight_kg);
   weight.readOnly=kg>0;
-  if(kg>0) weight.value=field('quantity').value===''?'':round(Number(field('quantity').value)*kg/1000);
-  else if(selectionChanged&&!editing) weight.value='';
+  if(kg>0) weight.value=quantity.value===''?'':round(Number(quantity.value)*kg/1000);
   const availability=row.querySelector('[data-depot-availability]');
   const available=Number(item?.available_mt??0);
-  availability.hidden=!manual&&!item;
-  if(availability.hidden) return;
-  availability.classList.toggle('warn',available<=0||Number(weight.value)>available);
-  if(manual) availability.textContent='Unlisted item · will be sent as a stock request.';
-  else if(available<=0) availability.textContent='Out of stock · will be sent as a stock request.';
-  else availability.textContent='In stock · '+fmt(available)+' MT across all warehouses'+
-    (Number(weight.value)>available?' · order exceeds current stock.':'.');
+  const hasQuantity=quantity.validity.valid&&Number(quantity.value)>0;
+  const shortage=Boolean(item)&&hasQuantity&&(available<=0||Number(weight.value)>available);
+  const request=row.querySelector('[name="stock_request"]');
+  request.closest('label').hidden=!shortage;
+  request.disabled=!shortage;
+  if(!shortage) request.checked=false;
+  availability.hidden=!item;
+  if(!item) return;
+  availability.classList.toggle('warn',available<=0||shortage);
+  if(available<=0) availability.textContent='Out of stock.';
+  else availability.textContent='In stock · '+fmt(available)+' MT across all warehouses.';
+  if(shortage&&Number(weight.value)>available) {
+    availability.textContent+=' Shortfall · '+fmt(round(Number(weight.value)-available))+' MT.';
+  }
 }
 
 function updateDepotTotal() {
@@ -849,6 +860,18 @@ function updateDepotTotal() {
   if(!form) return;
   const total=[...form.querySelectorAll('[name="mt"]')].reduce((sum,input)=>sum+Number(input.value),0);
   document.getElementById('depot-total').textContent=fmt(round(total))+' MT';
+  dialog.querySelector('[type="submit"][form="depot-order-form"]').disabled=
+    form.dataset.submitting==='true'||Boolean(form.querySelector('[name="stock_request"]:enabled:not(:checked)'));
+}
+
+async function refreshDepotAvailability(form) {
+  const latest=new Map((await fetchDepotCatalog()).map(item=>[item.code,item.available_mt]));
+  if(!form.isConnected) return;
+  for(const item of catalog) item.available_mt=latest.get(item.code)??0;
+  for(const row of form.querySelectorAll('.depot-entry')) {
+    if(row.historicalMaterial) row.historicalMaterial.available_mt=latest.get(row.historicalMaterial.code)??0;
+    updateDepotLine(row);
+  }
 }
 
 dialog.addEventListener('click',event=>{
@@ -858,24 +881,18 @@ dialog.addEventListener('click',event=>{
   if(button.dataset.depotRow==='add'&&list.children.length<100) {
     list.insertAdjacentHTML('beforeend',depotOrderRow());
     setupDepotItemSearch(list.lastElementChild).focus();
-  } else if(button.dataset.depotRow==='remove') {
-    if(list.children.length>1) button.closest('.depot-entry').remove();
-  } else if(button.dataset.depotRow==='unlisted') {
-    const row=button.closest('.depot-entry');
-    const manual=row.dataset.unlisted!=='true';
-    row.dataset.unlisted=String(manual);
-    row.querySelector('[name="item"]').value='';
-    row.querySelector('[data-depot-item-search]').value='';
-    row.querySelector('[name="product"]').value='';
-    updateDepotLine(row,true);
-    row.querySelector(manual?'[name="product"]':'[data-depot-item-search]').focus();
+  } else if(button.dataset.depotRow==='remove'&&list.children.length>1) {
+    button.closest('.depot-entry').remove();
   }
   updateDepotTotal();
 });
-for(const type of ['input','change']) dialog.addEventListener(type,event=>{
-  if(event.target.form?.id!=='depot-order-form'||!['item','quantity','pack','mt'].includes(event.target.name)) return;
-  updateDepotLine(event.target.closest('.depot-entry'),event.target.name==='item');
+dialog.addEventListener('input',event=>{
+  if(event.target.form?.id!=='depot-order-form'||!['quantity','mt'].includes(event.target.name)) return;
+  updateDepotLine(event.target.closest('.depot-entry'));
   updateDepotTotal();
+});
+dialog.addEventListener('change',event=>{
+  if(event.target.form?.id==='depot-order-form'&&event.target.name==='stock_request') updateDepotTotal();
 });
 
 dialog.addEventListener('submit',async event=>{
@@ -887,30 +904,24 @@ dialog.addEventListener('submit',async event=>{
   const lines=[...form.querySelectorAll('.depot-entry')].map(row=>{
     const read=name=>row.querySelector(`[name="${name}"]`).value;
     const item=selectedDepotMaterial(row);
-    const manual=row.dataset.unlisted==='true';
-    if(!item&&!manual) return null;
-    const code=manual?read('code').trim().toUpperCase():item.code;
-    const pack=read('pack').trim();
-    const product=manual?read('product').trim():item.product;
-    const sap=read('sap').trim();
+    if(!item) return null;
+    const {code,pack,product,sap}=item;
     const numbers=Object.fromEntries(['quantity','mt','average_sales','system_stock','physical_stock']
       .map(name=>[name,read(name)===''?NaN:Number(read(name))]));
     if(!code||!pack||!product||!Object.values(numbers).every(Number.isFinite)||numbers.quantity<=0||numbers.mt<=0) return null;
-    return {code,pack,product,sap,...numbers,remarks:read('remarks'),unlisted:manual};
+    const request=row.querySelector('[name="stock_request"]');
+    return {code,pack,product,sap,...numbers,remarks:read('remarks'),stock_request:!request.disabled&&request.checked};
   });
   if(lines.some(line=>!line)) {
-    formStatus('Select a stock item or fill in its request details. Enter a positive quantity and a weight of at least 0.001 MT.');
-    return;
-  }
-  if(lines.some(line=>line.unlisted&&catalog.some(item=>item.code.toUpperCase()===line.code.toUpperCase()))) {
-    formStatus('This material code is in Stock Management. Use Choose a stock item to select it.');
+    formStatus('Select a stock item and enter a positive quantity and a weight of at least 0.001 MT.');
     return;
   }
   if(new Set(lines.map(line=>JSON.stringify([line.code,line.pack]))).size!==lines.length) {
     formStatus('Combine duplicate items on one line.');
     return;
   }
-  button.disabled=true;
+  form.dataset.submitting='true';
+  updateDepotTotal();
   const generation=workspaceGeneration;
   try {
     const id=isFullAccess()
@@ -923,9 +934,18 @@ dialog.addEventListener('submit',async event=>{
     if(form.isConnected) depotOrderDetail(id);
     toast(form.dataset.edit==='true'?'Depot order updated.':'Depot order placed.');
   } catch(error) {
+    if(error instanceof DepotShortageError) {
+      try {
+        await refreshDepotAvailability(form);
+      } catch {
+        if(form.isConnected) formStatus('Stock has changed. Reopen the order to check availability.');
+        return;
+      }
+    }
     if(form.isConnected) formStatus(error.message);
   } finally {
-    button.disabled=false;
+    delete form.dataset.submitting;
+    if(form.isConnected) updateDepotTotal();
   }
 });
 
