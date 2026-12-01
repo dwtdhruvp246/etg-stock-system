@@ -48,6 +48,9 @@ function checked(result) {
     if(result.error.code==='23514'&&result.error.message==='Confirm the depot stock shortfall') {
       throw new DepotShortageError('Stock availability has changed. Check the quantities and confirm any stock shortfall.');
     }
+    if(result.error.code==='23514'&&result.error.message==='Assign a depot number before placing an order') {
+      throw Error('This depot needs a number before it can place an order. Ask your administrator to add the depot number to the supervisor account.');
+    }
     if(result.error.code==='23514') throw Error('The database rejected this change. Reload the record and try again.');
     throw Error('The stock service could not complete the request. Try again shortly.');
   }
@@ -87,8 +90,16 @@ export async function writeStock(mutator) {
 }
 
 export async function depotAssignment() {
-  const data=checked(await client.from('depot_supervisors').select('depot').maybeSingle());
-  return data?.depot||'';
+  return checked(await client.from('depot_supervisors').select('depot,depot_number').eq('user_id',currentUser.id).maybeSingle());
+}
+
+export async function fetchDepotDirectory() {
+  const depots=[];
+  for(let offset=0;;offset+=200) {
+    const page=checked(await client.rpc('get_depot_directory').order('depot_number').range(offset,offset+199));
+    depots.push(...page);
+    if(page.length<200) return depots;
+  }
 }
 
 export async function fetchDepotCatalog() {
@@ -103,7 +114,7 @@ export async function fetchDepotCatalog() {
 export async function fetchDepotOrders() {
   const orders=[];
   for(let offset=0;;offset+=100) {
-    const page=checked(await client.from('depot_orders').select('id,order_number,depot,submitted_by,created_at,lines,total_mt,status,status_changed_at,remarks')
+    const page=checked(await client.from('depot_orders').select('id,order_number,depot_number,depot_sequence,depot,submitted_by,created_at,lines,total_mt,status,status_changed_at,remarks')
       .order('order_number',{ascending:false}).range(offset,offset+99));
     orders.push(...page);
     if(page.length<100) return orders;

@@ -1,6 +1,6 @@
 import {bindInlineSelect} from './search-select.js';
 import {zone,operator,warehouseName,partyName,directoryKinds,statuses,movements,cols,docFields,stockCols,today,stamp,round,numeric,nonNegative,isLow,isOut,stockStatus,records,stockAt,isTransfer,isRepacking,isProductionBatch,matchesMovement,canMoveBulk,canOpenStock,packageKg,stockPackagingUnits,stockPackaging,stockPackagingMt,repackWeight,calculate,varianceTone,saveStock,saveTransaction,saveDirectoryEntry,archiveDirectoryEntry,updateTransactionDetails,voidTransaction,audit,uid,setOperator,emptyStockState} from './model.js?v=shared-depot-stock-1';
-import {AccessError,account,restoreSession,signIn,signOut,accessRole,fetchStock,writeStock,depotAssignment,fetchDepotCatalog,fetchDepotOrders,submitDepotOrder,saveManagedDepotOrder,changeDepotOrderStatus,deleteDepotOrder,saveDepotRemarks,DepotShortageError} from './backend.js?v=depot-shortages-1';
+import {AccessError,account,restoreSession,signIn,signOut,accessRole,fetchStock,writeStock,depotAssignment,fetchDepotDirectory,fetchDepotCatalog,fetchDepotOrders,submitDepotOrder,saveManagedDepotOrder,changeDepotOrderStatus,deleteDepotOrder,saveDepotRemarks,DepotShortageError} from './backend.js?v=depot-order-numbers-1';
 import {readTable,makeCsv,makeSheet,makePdf,download} from './files.js?v=depot-remarks-1';
 
 const icons={
@@ -46,12 +46,12 @@ const total=rows=>round(rows.reduce((sum,row)=>sum+row.balance,0));
 const match=(value,query)=>String(value??'').toLowerCase().includes(String(query??'').trim().toLowerCase());
 const unique=values=>[...new Set(values.filter(Boolean))].sort((a,b)=>a.localeCompare(b));
 let role='';
-let assignedDepot='', orders=[], catalog=[], depotOrderRequest='';
+let assignedDepot='', assignedDepotNumber=null, orders=[], catalog=[], depotOrderRequest='';
 const isFullAccess=()=>role==='full_access';
 const canWrite=()=>isFullAccess()||role==='stock_manager';
 const canSeeStock=(access=role)=>['full_access','view_only','stock_manager','depot_manager'].includes(access);
 const canChangeDepotStatus=()=>isFullAccess()||role==='depot_manager';
-const canPlaceDepotOrder=()=>isFullAccess()||(role==='depot_only'&&Boolean(assignedDepot));
+const canPlaceDepotOrder=()=>isFullAccess()||(role==='depot_only'&&assignedDepotNumber!=null);
 const roleLabels={full_access:'Full Access',view_only:'View Only',depot_only:'Depot Only',depot_manager:'Depot Manager',stock_manager:'Stock Manager'};
 const depotStatuses=[['pending','Pending'],['preparing','Preparing'],['sent','Sent'],['received','Received']];
 const depotStatusLabel=status=>depotStatuses.find(([key])=>key===status)?.[1]||'Pending';
@@ -708,7 +708,10 @@ const depotRequestSummary=order=>{
   const count=depotRequestCount(order);
   return count?'<span class="sub">'+count+' stock request'+(count===1?'':'s')+'</span>':'';
 };
-const depotOrderNumber=order=>'DO-'+String(order.order_number).padStart(5,'0');
+const depotPrefix=number=>'D'+String(number).padStart(2,'0');
+const depotOrderNumber=order=>order.depot_number!=null&&order.depot_sequence!=null
+  ?depotPrefix(order.depot_number)+'-'+String(order.depot_sequence).padStart(3,'0')
+  :'DO-'+String(order.order_number).padStart(5,'0');
 
 function depotOrderRows() {
   const {search,depot,status,start,end,sort}=view.depotOrders;
@@ -776,7 +779,9 @@ function depotOrdersPage() {
   const scope='depotOrders';
   const sortChoices=[['newest','Newest first'],['oldest','Oldest first'],['depot','Depot A–Z'],
     ['heaviest','Highest tonnage'],['lightest','Lowest tonnage']];
-  const header=pageHead('Depot Orders',assignedDepot?esc(assignedDepot)+' · Your order history':'Orders submitted by depot supervisors.',
+  const depotHeading=assignedDepotNumber!=null?depotPrefix(assignedDepotNumber)+' · '+esc(assignedDepot)+' · Your order history':
+    esc(assignedDepot)+' · Ask your administrator to add the depot number before placing an order.';
+  const header=pageHead('Depot Orders',assignedDepot?depotHeading:'Orders submitted by depot supervisors.',
     canPlaceDepotOrder()?button('New Depot Order','plus','depot-new',{primary:true}):'');
   const totals=canChangeDepotStatus()&&showOutstandingDepotTotals;
   const tabs=canChangeDepotStatus()?`<div class="toolbar depot-order-filters" role="group" aria-label="Depot order views">
@@ -834,12 +839,15 @@ async function depotOrderEditor(order) {
   openModal(title,depot,'<p role="status">Loading items…</p>');
   const itemRequest=dialog.querySelector('[role="status"]');
   try {
-    const items=await fetchDepotCatalog();
+    const chooseDepot=isFullAccess()&&!order;
+    const [items,depots]=await Promise.all([fetchDepotCatalog(),chooseDepot?fetchDepotDirectory():[]]);
     if(generation!==workspaceGeneration||!itemRequest.isConnected||!dialog.open) return;
     catalog=items;
     depotOrderRequest=order?.id||uid();
     openModal(title,depot,`<form id="depot-order-form" data-edit="${Boolean(order)}">
-      ${isFullAccess()?field('Depot',input('depot',depot,'text','required maxlength="120"')):''}
+      ${chooseDepot?field('Depot',select('depot',depots.map(entry=>[entry.depot,depotPrefix(entry.depot_number)+' · '+entry.depot]),depot,'Select depot','required'),
+        depots.length?'':'Assign a depot number to a supervisor account before placing an order.'):
+        isFullAccess()?field('Depot',input('depot',depot,'text',order.depot_number!=null?'readonly':'required maxlength="120"')):''}
       <p class="sub">Search by product name, material code or SAP name. Enter MT when a package weight is unavailable. Confirm any stock shortfall before placing the order.</p>
       <div id="depot-order-lines">${(order?.lines||[null]).map(()=>depotOrderRow()).join('')}</div>
       <button type="button" class="btn" data-depot-row="add">Add item</button>
@@ -1002,15 +1010,26 @@ dialog.addEventListener('submit',async event=>{
   updateDepotTotal();
   const generation=workspaceGeneration;
   try {
+    const edit=form.dataset.edit==='true';
     const id=isFullAccess()
-      ?await saveManagedDepotOrder(depotOrderRequest,lines,new FormData(form).get('depot'),form.dataset.edit==='true')
+      ?await saveManagedDepotOrder(depotOrderRequest,lines,new FormData(form).get('depot'),edit)
       :await submitDepotOrder(depotOrderRequest,lines);
-    const history=await fetchDepotOrders();
+    let history;
+    try {
+      history=await fetchDepotOrders();
+    } catch {
+      if(generation!==workspaceGeneration) return;
+      if(form.isConnected) dialog.close();
+      toast(edit?'Order updated. Refresh the order list to see your changes.':'Order placed. Refresh the order list to see its number.');
+      return;
+    }
     if(generation!==workspaceGeneration) return;
     orders=history;
     render(true);
     if(form.isConnected) depotOrderDetail(id);
-    toast(form.dataset.edit==='true'?'Depot order updated.':'Depot order placed.');
+    const saved=orders.find(order=>order.id===id);
+    const reference=saved?depotOrderNumber(saved):'Depot order';
+    toast(reference+(edit?' updated.':' placed.'));
   } catch(error) {
     if(error instanceof DepotShortageError) {
       try {
@@ -1028,7 +1047,7 @@ dialog.addEventListener('submit',async event=>{
 });
 
 function depotOrderDocument(order,editable=false) {
-  return `<div class="depot-document"><h2>${esc(order.depot)} · ${depotOrderNumber(order)}</h2>
+  return `<div class="depot-document"><h2>${esc(order.depot)} · ${esc(depotOrderNumber(order))}</h2>
     <p>Placed by ${esc(order.submitted_by)} · ${esc(dateTime(order.created_at))} CAT · ${esc(depotStatusLabel(order.status))}</p>
     <div class="table-wrap"><table><thead><tr>${depotColumns.map(([key,label])=>`<th class="${depotNumericColumn(key)}">${esc(label)}</th>`).join('')}<th>Availability at submission</th><th>Remarks</th></tr></thead>
     <tbody>${order.lines.map((line,index)=>`<tr>${depotColumns.map(([key])=>`<td class="${depotNumericColumn(key)}">${esc(typeof line[key]==='number'?fmt(line[key]):line[key])}${key==='product'&&line.sap?'<span class="sub">'+esc(line.sap)+'</span>':''}</td>`).join('')}
@@ -1749,7 +1768,7 @@ function clearWorkspace(message='') {
   view.depotOrders=depotFilters();
   workspaceGeneration++;
   role='';
-  assignedDepot=''; orders=[]; catalog=[]; depotOrderRequest='';
+  assignedDepot=''; assignedDepotNumber=null; orders=[]; catalog=[]; depotOrderRequest='';
   connected=false;
   db=emptyStockState();
   setOperator('');
@@ -1765,7 +1784,8 @@ function clearWorkspace(message='') {
 
 async function openWorkspace() {
   const generation=workspaceGeneration;
-  const depot=await depotAssignment();
+  const assignment=await depotAssignment();
+  const depot=assignment?.depot||'';
   const access=await accessRole()||(depot?'depot_only':'');
   if(!access||(access==='depot_only'&&!depot)) throw new AccessError('Ask your administrator to assign an app role and depot if needed.');
   const [snapshot,history]=await Promise.all([
@@ -1774,6 +1794,7 @@ async function openWorkspace() {
   ]);
   if(generation!==workspaceGeneration) return;
   assignedDepot=access==='depot_only'?depot:'';
+  assignedDepotNumber=access==='depot_only'?(assignment?.depot_number??null):null;
   orders=history;
   db=snapshot;
   role=access;
@@ -1799,10 +1820,11 @@ async function synchronize() {
   const generation=workspaceGeneration;
   synchronizing=true;
   try {
-    const depot=await depotAssignment();
+    const assignment=await depotAssignment();
+    const depot=assignment?.depot||'';
     const access=await accessRole()||(depot?'depot_only':'');
     if(generation!==workspaceGeneration) return;
-    if(access!==role||(access==='depot_only'?depot:'')!==assignedDepot) {
+    if(access!==role||(access==='depot_only'&&(depot!==assignedDepot||(assignment?.depot_number??null)!==assignedDepotNumber))) {
       if(dialog.open) dialog.close();
       await openWorkspace();
       return;
