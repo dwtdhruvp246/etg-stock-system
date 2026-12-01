@@ -105,7 +105,7 @@ export async function fetchDepotDirectory() {
 export async function fetchDepotCatalog() {
   const items=[];
   for(let offset=0;;offset+=200) {
-    const page=checked(await client.rpc('depot_stock_catalog').order('code').range(offset,offset+199));
+    const page=checked(await client.rpc('depot_stock_catalog_v2').order('code').range(offset,offset+199));
     items.push(...page);
     if(page.length<200) return items;
   }

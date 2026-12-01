@@ -47,7 +47,7 @@ on conflict (user_id) do update
 set depot = excluded.depot, depot_number = excluded.depot_number;
 ```
 
-Each depot has its own order sequence. Willowvale (1) starts at **D01-001**, Msasa (2) at **D02-001**, and Chinhoyi (3) at **D03-001**. Orders placed by Full Access staff use the selected depot’s sequence. The number is assigned when the order is placed. Editing or deleting an order does not reuse its number. Previously issued **DO-** references stay valid.
+Each depot has its own order sequence. Willowvale (1) starts at **DO1-001**, Msasa (2) at **DO2-001**, and Chinhoyi (3) at **DO3-001**. Orders placed by Full Access staff use the selected depot’s sequence. The number is assigned when the order is placed. Editing or deleting an order does not reuse its number. Previously issued **DO-** references stay valid.
 
 Depot Only users can see their own orders and the product catalog. An explicit app role takes precedence over a depot assignment. Orders use the server submission timestamp and display it in Central Africa Time. Orders start as **Pending**. Full Access and Depot Manager can change the status to **Preparing**, **Sent**, or **Received**, or correct a status. Full Access can print and save orders as PDFs from the order detail. Order changes leave warehouse balances alone.
 
@@ -61,7 +61,7 @@ The current adapter stores one versioned stock snapshot and checks for changes a
 
 ## Depot catalog and remarks
 
-Depot orders use the active materials in Stock Management. Use the separate Product Name, Material Code or SAP Name search fields. Selecting a material fills all three fields and shows total recorded stock across warehouses. The order calculates MT from the package weight when available. Enter MT manually if the packaging has no configured weight.
+Depot orders use the active materials in Stock Management. Use the separate Product Name, Material Code or SAP Name search fields. Selecting a material fills all three fields and shows total recorded stock across warehouses. The order calculates MT from the package weight when available. Liquid packaging uses 1 L = 1 kg. For example, one 250 ml bottle is 0.00025 MT and twenty 5 L containers total 0.10 MT. Enter MT manually if the packaging has no configured weight.
 
 When the entered quantity exceeds available stock, including zero stock, select **Request the stock shortfall** before placing the order. Orders and exports flag these lines as item requests, and the database records the available MT at submission. Add new materials to Stock Management with a zero balance to make them selectable.
 

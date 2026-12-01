@@ -1,6 +1,6 @@
 import {bindInlineSelect} from './search-select.js';
-import {zone,operator,warehouseName,partyName,directoryKinds,statuses,movements,cols,docFields,stockCols,today,stamp,round,numeric,nonNegative,isLow,isOut,stockStatus,records,stockAt,isTransfer,isRepacking,isProductionBatch,matchesMovement,canMoveBulk,canOpenStock,packageKg,stockPackagingUnits,stockPackaging,stockPackagingMt,repackWeight,calculate,varianceTone,saveStock,saveTransaction,saveDirectoryEntry,archiveDirectoryEntry,updateTransactionDetails,voidTransaction,audit,uid,setOperator,emptyStockState} from './model.js?v=shared-depot-stock-1';
-import {AccessError,account,restoreSession,signIn,signOut,accessRole,fetchStock,writeStock,depotAssignment,fetchDepotDirectory,fetchDepotCatalog,fetchDepotOrders,submitDepotOrder,saveManagedDepotOrder,changeDepotOrderStatus,deleteDepotOrder,saveDepotRemarks,DepotShortageError} from './backend.js?v=depot-order-numbers-1';
+import {zone,operator,warehouseName,partyName,directoryKinds,statuses,movements,cols,docFields,stockCols,today,stamp,round,numeric,nonNegative,isLow,isOut,stockStatus,records,stockAt,isTransfer,isRepacking,isProductionBatch,matchesMovement,canMoveBulk,canOpenStock,packageKg,liquidPackageKg,normalizeStockUnit,stockPackagingUnits,stockPackaging,stockPackagingMt,repackWeight,calculate,varianceTone,saveStock,saveTransaction,saveDirectoryEntry,archiveDirectoryEntry,updateTransactionDetails,voidTransaction,audit,uid,setOperator,emptyStockState} from './model.js?v=depot-liquid-mt-1';
+import {AccessError,account,restoreSession,signIn,signOut,accessRole,fetchStock,writeStock,depotAssignment,fetchDepotDirectory,fetchDepotCatalog,fetchDepotOrders,submitDepotOrder,saveManagedDepotOrder,changeDepotOrderStatus,deleteDepotOrder,saveDepotRemarks,DepotShortageError} from './backend.js?v=depot-liquid-mt-1';
 import {readTable,makeCsv,makeSheet,makePdf,download} from './files.js?v=depot-remarks-1';
 
 const icons={
@@ -528,7 +528,6 @@ function stockEditor(id) {
     </div></fieldset>
     ${field('Packaging description',input('pack',existing.pack,'text','maxlength="65" placeholder="Bulk (loose)"'))}
     ${field('Weight per item (kg)',input('unitWeightKg',packaging?.weightKg,'number','min="0" step="any"'))}
-    ${field('Density (kg/L)',input('density',packaging?.density,'number','min="0" step="any"'),'Use the density shown on the product specification.')}
     ${field('Warehouse',select('warehouse',warehouseOptions(),existing.warehouse,'Select warehouse','required'))}
     ${field('Packages in stock',input('packageCount',row?'':1,'number','min="0" step="1"'),row?'Leave blank to enter the balance in MT directly.':'One or more packages records a Stock Received transaction. Leave blank to enter MT directly.')}
     <div>${field('Balance (MT)',input('balance',existing.balance,'number','min="0" step="0.001" required'))}
@@ -545,7 +544,7 @@ function updateStockPackaging(form,changed) {
   const el=form.elements;
   const unit=el.packUnit.value, custom=unit==='custom';
   for(const [name,visible,required] of [
-    ['pack',custom,true],['unitWeightKg',unit==='qty',true],['density',unit==='ml',true],['packageCount',!custom,false],
+    ['pack',custom,true],['unitWeightKg',unit==='qty',true],['packageCount',!custom,false],
   ]) {
     el[name].closest('label').hidden=!visible;
     el[name].disabled=!visible;
@@ -554,7 +553,7 @@ function updateStockPackaging(form,changed) {
   el.packSize.disabled=custom;
   el.packSize.required=!custom;
   el.packSize.step=unit==='qty'?'1':'any';
-  const packaging={size:el.packSize.value,unit,weightKg:el.unitWeightKg.value,density:el.density.value};
+  const packaging={size:el.packSize.value,unit,weightKg:el.unitWeightKg.value};
   const perPackage=stockPackagingMt(packaging,1);
   const calculated=!custom&&(el.packageCount.value!==''||el.packageCount.validity.badInput);
   const mt=calculated?stockPackagingMt(packaging,el.packageCount.value):null;
@@ -563,6 +562,7 @@ function updateStockPackaging(form,changed) {
   if(changed!=='balance') el.balance.value=calculated?(mt===null?'':round(mt)):el.balance.dataset.manual;
   const precise=new Intl.NumberFormat('en-ZW',{maximumSignificantDigits:8});
   let preview=perPackage===null?'':precise.format(perPackage)+' MT per package';
+  if(perPackage!==null&&['ml','L'].includes(unit)) preview+=' · 1 L = 1 kg';
   if(mt!==null&&Number(mt.toPrecision(12))!==round(mt)) preview+=' · '+precise.format(mt)+' MT before rounding to 0.001 MT';
   form.querySelector('#stock-packaging-weight').textContent=preview;
 }
@@ -708,7 +708,10 @@ const depotRequestSummary=order=>{
   const count=depotRequestCount(order);
   return count?'<span class="sub">'+count+' stock request'+(count===1?'':'s')+'</span>':'';
 };
-const depotPrefix=number=>'D'+String(number).padStart(2,'0');
+const orderMtFormat=new Intl.NumberFormat('en-ZW',{minimumFractionDigits:2,maximumFractionDigits:9});
+const fmtOrderMt=value=>orderMtFormat.format(value);
+const liquidMtInput=new Intl.NumberFormat('en-US',{useGrouping:false,maximumFractionDigits:9});
+const depotPrefix=number=>'DO'+number;
 const depotOrderNumber=order=>order.depot_number!=null&&order.depot_sequence!=null
   ?depotPrefix(order.depot_number)+'-'+String(order.depot_sequence).padStart(3,'0')
   :'DO-'+String(order.order_number).padStart(5,'0');
@@ -719,7 +722,9 @@ function depotOrderRows() {
     const day=getDay(order.created_at);
     return (!depot||order.depot===depot)&&(!status||order.status===status)
       &&(!start||day>=start)&&(!end||day<=end)
-      &&(!search.trim()||[depotOrderNumber(order),order.depot,order.submitted_by,
+      &&(!search.trim()||[depotOrderNumber(order),
+        order.depot_sequence!=null?'D'+String(order.depot_number).padStart(2,'0')+'-'+String(order.depot_sequence).padStart(3,'0'):'',
+        order.depot,order.submitted_by,
         ...order.lines.flatMap(line=>[line.code,line.product,line.sap])].some(value=>match(value,search)));
   });
   const newest=(a,b)=>new Date(b.created_at)-new Date(a.created_at)||b.order_number-a.order_number;
@@ -732,7 +737,7 @@ function depotOrderRows() {
   matching.sort(sorters[sort]||newest);
   return matching.map(order=>`<tr><td>${link(depotOrderNumber(order),'depot-detail',safeId(order.id))}</td>
     <td>${esc(order.depot)}</td><td>${esc(dateTime(order.created_at))}</td><td>${esc(order.submitted_by)}</td>
-    <td class="t-number">${fmt(order.total_mt)} MT</td><td>${depotStatusBadge(order.status)}${depotRequestSummary(order)}</td><td>${button('View',null,'depot-detail',{data:safeId(order.id)})}</td></tr>`).join('')||empty(7,orders.length?'No orders match your search or filters.':'No depot orders have been placed yet.');
+    <td class="t-number">${fmtOrderMt(order.total_mt)} MT</td><td>${depotStatusBadge(order.status)}${depotRequestSummary(order)}</td><td>${button('View',null,'depot-detail',{data:safeId(order.id)})}</td></tr>`).join('')||empty(7,orders.length?'No orders match your search or filters.':'No depot orders have been placed yet.');
 }
 
 const isOutstandingOrder=order=>order.status==='pending'||order.status==='preparing';
@@ -768,9 +773,9 @@ function depotOutstandingTotals() {
     <div class="table-wrap" tabindex="0" aria-label="Outstanding depot totals"><table>
     <thead><tr><th>Material code</th><th>Product</th><th class="t-number">Required tonnage</th><th class="t-number">Bags / quantity by packaging</th></tr></thead>
     <tbody>${rows.map(material=>`<tr><td>${esc(material.code)}</td><td>${esc(material.product)}</td>
-      <td class="t-number">${fmt(round(material.mt))} MT</td>
+      <td class="t-number">${fmtOrderMt(material.mt)} MT</td>
       <td class="t-number">${[...material.units.values()].map(unit=>`<div>${fmt(round(unit.quantity))}${unit.packaging?' · '+esc(unit.packaging):' units'}</div>`).join('')}</td></tr>`).join('')||empty(4,'No outstanding items match your search or filters.')}
-    </tbody><tfoot><tr><th colspan="2">Total required tonnage</th><td class="t-number">${fmt(round(totalMt))} MT</td><td></td></tr></tfoot>
+    </tbody><tfoot><tr><th colspan="2">Total required tonnage</th><td class="t-number">${fmtOrderMt(totalMt)} MT</td><td></td></tr></tfoot>
     </table></div>`;
 }
 
@@ -920,9 +925,15 @@ function updateDepotLine(row) {
   const item=selectedDepotMaterial(row);
   const quantity=row.querySelector('[name="quantity"]');
   const weight=row.querySelector('[name="mt"]');
-  const kg=Number(item?.weight_kg);
+  const legacyLiquidKg=item&&item.is_liquid==null?liquidPackageKg(item):null;
+  const isLiquid=item?.is_liquid??(legacyLiquidKg!==null);
+  const kg=legacyLiquidKg??Number(item?.weight_kg);
   weight.readOnly=kg>0;
-  if(kg>0) weight.value=quantity.value===''?'':round(Number(quantity.value)*kg/1000);
+  weight.min=weight.step=isLiquid&&kg>0?'0.000000001':'0.001';
+  if(kg>0) {
+    const mt=Number(quantity.value)*kg/1000;
+    weight.value=quantity.value===''?'':isLiquid?liquidMtInput.format(mt):round(mt);
+  }
   const availability=row.querySelector('[data-depot-availability]');
   const available=Number(item?.available_mt??0);
   const hasQuantity=quantity.validity.valid&&Number(quantity.value)>0;
@@ -937,7 +948,7 @@ function updateDepotLine(row) {
   if(available<=0) availability.textContent='Out of stock.';
   else availability.textContent='In stock · '+fmt(available)+' MT across all warehouses.';
   if(shortage&&Number(weight.value)>available) {
-    availability.textContent+=' Shortfall · '+fmt(round(Number(weight.value)-available))+' MT.';
+    availability.textContent+=' Shortfall · '+fmtOrderMt(Number(weight.value)-available)+' MT.';
   }
 }
 
@@ -945,7 +956,7 @@ function updateDepotTotal() {
   const form=document.getElementById('depot-order-form');
   if(!form) return;
   const total=[...form.querySelectorAll('[name="mt"]')].reduce((sum,input)=>sum+Number(input.value),0);
-  document.getElementById('depot-total').textContent=fmt(round(total))+' MT';
+  document.getElementById('depot-total').textContent=fmtOrderMt(total)+' MT';
   dialog.querySelector('[type="submit"][form="depot-order-form"]').disabled=
     form.dataset.submitting==='true'||Boolean(form.querySelector('[name="stock_request"]:enabled:not(:checked)'));
 }
@@ -999,7 +1010,7 @@ dialog.addEventListener('submit',async event=>{
     return {code,pack,product,sap,...numbers,remarks:read('remarks'),stock_request:!request.disabled&&request.checked};
   });
   if(lines.some(line=>!line)) {
-    formStatus('Select a stock item and enter a positive quantity and a weight of at least 0.001 MT.');
+    formStatus('Select a stock item and enter a quantity and weight greater than zero.');
     return;
   }
   if(new Set(lines.map(line=>JSON.stringify([line.code,line.pack]))).size!==lines.length) {
@@ -1050,10 +1061,10 @@ function depotOrderDocument(order,editable=false) {
   return `<div class="depot-document"><h2>${esc(order.depot)} · ${esc(depotOrderNumber(order))}</h2>
     <p>Placed by ${esc(order.submitted_by)} · ${esc(dateTime(order.created_at))} CAT · ${esc(depotStatusLabel(order.status))}</p>
     <div class="table-wrap"><table><thead><tr>${depotColumns.map(([key,label])=>`<th class="${depotNumericColumn(key)}">${esc(label)}</th>`).join('')}<th>Availability at submission</th><th>Remarks</th></tr></thead>
-    <tbody>${order.lines.map((line,index)=>`<tr>${depotColumns.map(([key])=>`<td class="${depotNumericColumn(key)}">${esc(typeof line[key]==='number'?fmt(line[key]):line[key])}${key==='product'&&line.sap?'<span class="sub">'+esc(line.sap)+'</span>':''}</td>`).join('')}
+    <tbody>${order.lines.map((line,index)=>`<tr>${depotColumns.map(([key])=>`<td class="${depotNumericColumn(key)}">${esc(key==='mt'?fmtOrderMt(line.mt):typeof line[key]==='number'?fmt(line[key]):line[key])}${key==='product'&&line.sap?'<span class="sub">'+esc(line.sap)+'</span>':''}</td>`).join('')}
     <td>${line.stock_request?badge('Item requested','amber'):line.available_mt!=null?esc(fmt(line.available_mt)+' MT'):'—'}</td><td class="depot-line-remarks">${editable?textarea('remark-'+index,lineRemarks(order,line),
       `maxlength="2000" aria-label="Remarks for ${esc(line.product)}"`):esc(lineRemarks(order,line))}</td></tr>`).join('')}</tbody>
-    <tfoot><tr><th colspan="4">Total tonnage</th><td class="t-number">${fmt(order.total_mt)} MT</td><td colspan="5"></td></tr></tfoot></table></div></div>`;
+    <tfoot><tr><th colspan="4">Total tonnage</th><td class="t-number">${fmtOrderMt(order.total_mt)} MT</td><td colspan="5"></td></tr></tfoot></table></div></div>`;
 }
 function depotOrderDetail(id) {
   const order=orders.find(order=>order.id===id);
@@ -1135,7 +1146,7 @@ function exportDepotOrder(id,format) {
   const rows=[
     [...depotColumns.map(([,label])=>label),'Stock request'],
     ...order.lines.map(line=>[...depotColumns.map(([key])=>line[key]),line.stock_request?'Item requested':'']),
-    ['Total tonnage','','','',fmt(order.total_mt)+' MT'],
+    ['Total tonnage','','','',fmtOrderMt(order.total_mt)+' MT'],
   ];
   const title=`${depotOrderNumber(order)} · ${order.depot}`;
   download(makePdf(title,rows,{subtitle:`Placed by ${order.submitted_by} | ${dateTime(order.created_at)} CAT | ${depotStatusLabel(order.status)}`}),depotOrderNumber(order)+'.pdf');
@@ -1413,10 +1424,9 @@ const columnsForImport=[
   ['product','Product Name',['productname','product'],'Required. Enter the product name as it should appear in Stock Management.'],
   ['warehouse','Warehouse',['warehouse','warehousename'],'Required. Copy the name of an active warehouse from the Warehouses page.'],
   ['packSize','Packaging Size',['packagingsize','packsize'],'For packaged stock, enter the amount in ONE package as a positive number, e.g. 25 for a 25 kg bag. For qty, enter a whole number of items per package. Leave blank for bulk stock.'],
-  ['packUnit','Packaging Unit',['packagingunit','packunit'],'For packaged stock, enter ml, kg, g or qty. Put the number in Packaging Size. Leave blank for bulk stock.'],
+  ['packUnit','Packaging Unit',['packagingunit','packunit'],'For packaged stock, enter ml, L, kg, g or qty. Enter the number in Packaging Size. Liquids use 1 L = 1 kg (1,000 ml). Leave blank for bulk stock.'],
   ['unitWeightKg','Weight per Item (kg)',['weightperitemkg','unitweightkg'],'Required for qty. Enter a positive weight in kilograms for one item, e.g. 0.25 for a 250 g item. Otherwise leave blank.'],
-  ['density','Density (kg/L)',['densitykgl','density'],'Required for ml. Enter the product density from its specification in kilograms per litre, e.g. 1.2. The value must be greater than zero. Otherwise leave blank.'],
-  ['pack','Packaging Description',['packagingdescription','packaging','pack'],'For bulk or custom stock, enter a description such as Bulk (loose), then enter Balance (MT). Leave the package size, unit, weight, density and count blank.'],
+  ['pack','Packaging Description',['packagingdescription','packaging','pack'],'For bulk or custom stock, enter a description such as Bulk (loose), then enter Balance (MT). Leave the package size, unit, weight and count blank.'],
   ['packageCount','Packages in Stock',['packagesinstock','packagecount'],'Enter the total packages on hand as a whole number, including 0 for zero stock. Leave blank if entering the balance directly in MT.'],
   ['balance','Balance (MT)',['balance','balanceinmt','balancemt'],'Leave blank to calculate MT from Packages in Stock. When entering MT directly, use zero or a positive number, e.g. 2.75. If both are filled in, the balances must agree to the nearest 0.001 MT.'],
   ['stockStatus','Stock Status',['stockstatus','status'],'Optional. Leave blank for Available. Accepted values are '+Object.keys(statuses).join(', ')+'.'],
@@ -1472,16 +1482,16 @@ function reviewImport(raw,latest) {
     if(!values.sap) errors.push('Missing SAP name');
     if(!values.product) errors.push('Missing product name');
     if(!warehouse) errors.push('Unrecognized warehouse');
-    for(const key of ['packSize','unitWeightKg','density','packageCount','balance']) values[key]=importNumber(values[key]);
-    values.packUnit=values.packUnit.toLowerCase();
-    const hasPackaging=Boolean(values.packSize||values.packUnit||values.unitWeightKg||values.density);
+    for(const key of ['packSize','unitWeightKg','packageCount','balance']) values[key]=importNumber(values[key]);
+    values.packUnit=normalizeStockUnit(values.packUnit);
+    const hasPackaging=Boolean(values.packSize||values.packUnit||values.unitWeightKg);
     let balance=values.balance;
     if(hasPackaging) {
-      const {packSize:size,packUnit:unit,unitWeightKg:weightKg,density,packageCount}=values;
-      const packaging={size,unit,weightKg,density};
-      if(!stockPackagingUnits.includes(unit)) errors.push('Packaging unit must be ml, kg, g or qty');
+      const {packSize:size,packUnit:unit,unitWeightKg:weightKg,packageCount}=values;
+      const packaging={size,unit,weightKg};
+      if(!stockPackagingUnits.includes(unit)) errors.push('Packaging unit must be ml, L, kg, g or qty');
       else if(stockPackagingMt(packaging,0)===null) {
-        const extra=unit==='qty'?' and weight per item (kg)':unit==='ml'?' and density (kg/L)':'';
+        const extra=unit==='qty'?' and weight per item (kg)':'';
         errors.push('Enter a valid packaging size'+extra);
       } else if(packageCount!=='') {
         const mt=stockPackagingMt(packaging,packageCount);
@@ -1512,7 +1522,7 @@ function reviewImport(raw,latest) {
 function importEntry() {
   openModal('Import Daily Stock','Upload an Excel workbook or CSV file. Review the preview before applying any changes.',
     `<form id="import-form" class="form-grid"><div class="full">
-    ${field('Stock file',input('file','','file','accept=".xlsx,.csv,.tsv" required'),'For packaged stock, enter the package size, unit, and number of packages to calculate MT. Qty requires weight per item in kg. Ml requires density in kg/L. For bulk stock, use Packaging Description and Balance (MT).')}
+    ${field('Stock file',input('file','','file','accept=".xlsx,.csv,.tsv" required'),'For packaged stock, enter the package size, unit, and number of packages to calculate MT. Qty requires weight per item in kg. Liquids use 1 L = 1 kg (1,000 ml). For bulk stock, use Packaging Description and Balance (MT).')}
     </div>${statusBox}</form><div class="toolbar">${button('Download CSV Template','download','template')}${button('Import History','history','import-history')}</div>`,modalButtons('Preview Import','import-form'));
 }
 function showImportPreview(file,raw,lines) {

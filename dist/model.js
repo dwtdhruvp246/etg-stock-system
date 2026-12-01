@@ -43,21 +43,36 @@ export const isRepacking = type => type === 'Repacking Out' || type === 'Repacki
 export const isProductionBatch = type => ['Production Input','Production Output','Production Direct'].includes(type);
 export const matchesMovement = (type,filter) => !filter || type===filter || (filter==='Production'&&isProductionBatch(type)) || (filter==='Dispatch'&&type==='Production Direct') || (filter==='Repacking'&&isRepacking(type));
 export const canMoveBulk = type => type==='Stock Received'||isTransfer(type);
-export const stockPackagingUnits = ['ml','kg','g','qty'];
+export const stockPackagingUnits = ['ml','L','kg','g','qty'];
+export function normalizeStockUnit(unit) {
+  const lower=String(unit??'').trim().toLowerCase();
+  if (/^(l|lit(?:re|er)s?)$/.test(lower)) return 'L';
+  if (/^millilit(?:re|er)s?$/.test(lower)) return 'ml';
+  return lower;
+}
 
 export function stockPackaging(item) {
-  if (item?.packaging) return item.packaging;
-  const match = item?.pack?.replaceAll(',','').match(/^(\d+(?:\.\d+)?|\.\d+)\s*(kg|g)(?:\s+bags?)?$/i);
+  if (item?.packaging) return {...item.packaging,unit:normalizeStockUnit(item.packaging.unit)};
+  const label=item?.pack?.replaceAll(',','');
+  // Treat a label as one liquid package only when it gives one unambiguous volume.
+  const volume=label?.match(/^\s*(?:[a-z]+\s+)*(\d+(?:\.\d+)?|\.\d+)\s*(ml|millilit(?:re|er)s?|l|lit(?:re|er)s?)\b(?:\s+[a-z]+)*\s*$/i);
+  if(volume&&Number(volume[1])>0) return {size:Number(volume[1]),unit:normalizeStockUnit(volume[2])};
+  const match = label?.match(/^(\d+(?:\.\d+)?|\.\d+)\s*(kg|g)(?:\s+bags?)?$/i);
   return match && Number(match[1]) > 0 ? {size:Number(match[1]),unit:match[2].toLowerCase()} : null;
 }
 
-function stockPackagingKg({size,unit,weightKg,density}) {
+function stockPackagingKg({size,unit,weightKg}) {
+  unit=normalizeStockUnit(unit);
   if (!stockPackagingUnits.includes(unit) || !numeric(size) || Number(size) <= 0) return null;
   if (unit === 'qty' && (!Number.isSafeInteger(Number(size)) || !numeric(weightKg) || Number(weightKg) <= 0)) return null;
-  if (unit === 'ml' && (!numeric(density) || Number(density) <= 0)) return null;
-  const factors = {kg:1,g:0.001,qty:Number(weightKg),ml:Number(density)/1000};
+  const factors = {kg:1,g:0.001,qty:Number(weightKg),ml:0.001,L:1};
   const kg = Number(size)*factors[unit];
   return Number.isFinite(kg) && kg > 0 ? kg : null;
+}
+
+export function liquidPackageKg(item) {
+  const packaging = stockPackaging(item);
+  return packaging && ['ml','L'].includes(packaging.unit) ? stockPackagingKg(packaging) : null;
 }
 
 export function packageKg(item) {
@@ -120,20 +135,20 @@ export function saveStock(db,values,id,at=stamp(),user=operator,source='') {
   let pack = String(values.pack||'').trim();
   let balance = values.balance;
   let packaging;
-  const opening = !old && !source && Number(values.packageCount) >= 1 && stockPackagingUnits.includes(values.packUnit);
-  if (values.packUnit && values.packUnit !== 'custom') {
-    const {packSize,packUnit,unitWeightKg,density,packageCount} = values;
+  const packUnit = normalizeStockUnit(values.packUnit);
+  const opening = !old && !source && Number(values.packageCount) >= 1 && stockPackagingUnits.includes(packUnit);
+  if (packUnit && packUnit !== 'custom') {
+    const {packSize,unitWeightKg,packageCount} = values;
     packaging = {size:Number(packSize),unit:packUnit};
     if (packUnit === 'qty') packaging.weightKg = Number(unitWeightKg);
-    if (packUnit === 'ml') packaging.density = Number(density);
-    if (stockPackagingKg(packaging) === null) throw Error('Enter a valid packaging size and any required weight or density.');
+    if (stockPackagingKg(packaging) === null) throw Error('Enter a valid packaging size and a weight per item for qty.');
     const previous = stockPackaging(old);
     pack = previous?.size === packaging.size && previous.unit === packaging.unit ? old.pack : [packaging.size,packUnit].join(' ');
     if (packageCount !== '' && packageCount != null) {
       balance = stockPackagingMt(packaging,packageCount);
       if (balance === null) throw Error('Enter a valid whole number of packages.');
     }
-  } else if (!values.packUnit && old?.pack === pack) {
+  } else if (!packUnit && old?.pack === pack) {
     packaging = old.packaging;
   }
   if (!code || !sap || !product || !pack) throw Error('Enter a material code, SAP name, product name and packaging.');
