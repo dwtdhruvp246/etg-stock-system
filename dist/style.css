@@ -158,6 +158,9 @@ dialog.wide{width:980px}
 .modal-content h3{font-size:13px}
 .form-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:11px}
 .form-grid.three{grid-template-columns:repeat(3,minmax(0,1fr))}
+.stock-packaging{border:0;margin:0;padding:0;min-width:0}
+.stock-packaging legend{padding:0;margin-bottom:5px;font-size:12px;font-weight:650;color:#394b65}
+.stock-packaging>div{display:grid;grid-template-columns:minmax(0,1fr) minmax(70px,0.9fr);gap:6px}
 .full{grid-column:1/-1}
 .modal-actions{position:sticky;bottom:0;background:white;padding:12px 17px;border-top:1px solid var(--border);justify-content:flex-end;z-index:2}
 details{border:1px solid var(--border);border-radius:8px;padding:10px}
