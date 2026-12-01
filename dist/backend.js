@@ -90,7 +90,7 @@ export async function depotAssignment() {
 export async function fetchDepotCatalog() {
   const items=[];
   for(let offset=0;;offset+=200) {
-    const page=checked(await client.rpc('depot_catalog').order('code').order('pack').range(offset,offset+199));
+    const page=checked(await client.rpc('depot_stock_catalog').order('code').range(offset,offset+199));
     items.push(...page);
     if(page.length<200) return items;
   }
@@ -124,9 +124,6 @@ export async function deleteDepotOrder(id) {
   checked(await client.rpc('delete_depot_order',{order_id:id}));
 }
 
-export async function uploadDepotProducts(items) {
-  checked(await client.from('depot_products').upsert(items,{onConflict:'code,pack'}));
-}
 export async function saveDepotRemarks(order,remarks) {
   checked(await client.rpc('save_depot_remarks',{order_id:order.id,expected_remarks:order.remarks||[],new_remarks:remarks}));
 }

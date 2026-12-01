@@ -29,6 +29,8 @@ Remove both the user's role and any depot assignment to revoke app access.
 
 Add warehouses first, then stock, clients and transporters. Removing stock or a directory entry uses archiving. Voiding a movement reverses its balance and keeps the original entry in the register. Correct posted quantities by voiding and re-entering the movement.
 
+Adding a stock item with one or more packages records an opening Stock Received transaction. The opening balance must round to at least 0.001 MT. Enter zero packages to list a material with no stock so depots can still request it.
+
 - **Warehouse transfer.** Choose **Transfer Out** or **Transfer In**, then select the sending and receiving warehouses. Both warehouse balances update together.
 - **Loose truck receipt.** Choose **Stock Received**, set **Load type** to **Bulk (loose)**, and enter the net weighbridge weight in MT.
 - **Production.** Select the finished product, warehouse and raw materials used, then enter the finished weight. The app records loss as total raw material weight minus finished weight. Choose warehouse stock to add the finished product, or direct dispatch and enter a customer and truck registration to send it out without increasing warehouse stock.
@@ -54,8 +56,10 @@ The app includes the pinned Supabase JavaScript browser bundle in `dist/vendor/`
 
 The current adapter stores one versioned stock snapshot and checks for changes about every 12 seconds. Writes are atomic. Report and stock pagination is client-side, so this storage model should be revisited for high transaction volumes.
 
-## Depot product uploads and remarks
+## Depot catalog and remarks
 
-Full Access can upload an Excel or CSV product list from Depot Orders → Upload Depot Products, preview it, then save. Columns are Material Code, Product, and Packaging Type (UOM). Packaging is optional. Uploads add or update products by material code and packaging. The independent depot catalog is stored in depot_products and requires no warehouse balance.
+Depot orders use the active materials in Stock Management. Search by product, material code or SAP name. Selecting a material fills its details and shows total recorded stock across warehouses. The order calculates MT from the package weight when available. Enter MT manually if the packaging has no configured weight.
+
+Zero-stock materials can still be ordered. Supervisors can also choose **Request an unlisted item** and enter its details. Orders and exports flag these lines as item requests, and the database records the available MT at submission.
 
 Full Access and Depot Manager can open an order, choose Edit remarks, and save remarks for each item. Excel export includes the depot at the top, order details, and Material Code, Product, Packaging Type (UOM), Quantity, MT, Average Sales (Daily), System Stock, Physical Stock, Remarks. Existing order item snapshots are preserved.
