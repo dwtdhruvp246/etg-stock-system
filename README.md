@@ -53,6 +53,8 @@ Depot Only users can see their own orders and the product catalog. An explicit a
 
 In a pending or preparing order, Depot Managers and Full Access users can select an item to see current stock by warehouse and open its stock history. Use the tick to approve an item or the cross to reject it. If any item is rejected, send the order back for adjustment. The supervisor who placed the order can open it under **Sent back for adjustment**, change the quantity or replace each rejected item, and resubmit. Approved items and items still awaiting review are locked during adjustment. The same order number returns to **Pending** with the corrected items ready for review. Only pending and preparing orders are included in outstanding totals.
 
+Depot Managers and Full Access users can assign a **Pickup point** to each item on a pending or preparing order. The selector lists warehouses with a positive stock balance for that material and packaging and shows how many MT each holds. Save the selections with the review, or choose **Save & download Excel** to save and export in one step. The **Pickup Point** column in the workbook shows the assigned warehouse on each item’s row.
+
 ## Hosting
 
 Serve `dist/` over HTTPS. The project is set in `dist/supabase-config.js`. Use only a browser publishable or legacy anon key in this file. If the host uses a separate sharing gate, staff also need access through the host.
