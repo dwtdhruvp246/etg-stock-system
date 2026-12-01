@@ -37,9 +37,11 @@ const num=new Intl.NumberFormat('en-ZW',{minimumFractionDigits:2,maximumFraction
 const count=new Intl.NumberFormat('en-ZW');
 const fmt=value=>num.format(value);
 const dayText=(date,options={day:'numeric',month:'short',year:'numeric'})=>date?new Intl.DateTimeFormat('en-GB',{...options,timeZone:zone}).format(new Date(date.length===10?date+'T12:00:00+02:00':date)):'—';
-const timeText=date=>new Intl.DateTimeFormat('en-GB',{hour:'2-digit',minute:'2-digit',timeZone:zone}).format(new Date(date));
+const clockFormat=new Intl.DateTimeFormat('en-GB',{hour:'2-digit',minute:'2-digit',timeZone:zone});
+const timeText=date=>clockFormat.format(new Date(date));
 const dateTime=date=>date?`${dayText(date)} ${timeText(date)}`:'—';
-const getDay=date=>date?new Intl.DateTimeFormat('sv-SE',{timeZone:zone}).format(new Date(date)):'';
+const calendarFormat=new Intl.DateTimeFormat('sv-SE',{timeZone:zone});
+const getDay=date=>date?calendarFormat.format(new Date(date)):'';
 const total=rows=>round(rows.reduce((sum,row)=>sum+row.balance,0));
 const match=(value,query)=>String(value??'').toLowerCase().includes(String(query??'').trim().toLowerCase());
 const unique=values=>[...new Set(values.filter(Boolean))].sort((a,b)=>a.localeCompare(b));
@@ -605,18 +607,94 @@ function archivedStock() {
   openModal('Archived Stock','Archived material records and their history.',
   `<div class="table-wrap" tabindex="0" aria-label="Archived stock"><table><thead><tr><th>Material</th><th>Warehouse</th><th>Archived by</th><th>Archived on</th></tr></thead><tbody>${list.map(row=>`<tr><td>${link(row.code,'history',safeId(row.code))}<span class="sub">${esc(row.product)}</span></td><td>${esc(warehouseName(db,row.warehouse))}</td><td>${esc(row.updatedBy)}</td><td>${dateTime(row.updatedAt)}</td></tr>`).join('')||empty(4,'No archived stock.')}</tbody></table></div>`,button('Close',null,'close'),true);
 }
+function stockHistoryEntries(events) {
+  const entries=[], pending=new Map();
+  for(const row of events) {
+    const stock=row.kind==='Stock', transaction=row.kind==='Transaction';
+    const side=stock?'stock':transaction?'transaction':'other';
+    const movement=row.movement||(transaction?row.recordId:'');
+    let phase='';
+    if(stock&&row.movement) phase=row.action==='Transaction reversal'?'void':'post';
+    if(transaction&&row.action==='Transaction recorded') phase='post';
+    if(transaction&&row.action==='Transaction voided') phase='void';
+    // Pair the stock change with its transaction, keeping reversals and each warehouse leg separate.
+    const key=phase&&movement?JSON.stringify([movement,row.warehouse,phase]):'';
+    const pair=pending.get(key);
+    if(pair&&!pair[side]) {
+      pair[side]=row;
+      pending.delete(key);
+    } else {
+      const entry={row,[side]:row};
+      entries.push(entry);
+      if(key) pending.set(key,entry);
+    }
+  }
+  return entries.sort((a,b)=>(Date.parse(b.row.at)||0)-(Date.parse(a.row.at)||0));
+}
+function historyChanges(fields,before,after) {
+  if(!after) return '';
+  return fields.map(([key,label])=>{
+    if(key==='updatedAt'||key==='updatedBy'||key==='createdAt'||key==='createdBy') return '';
+    const format=value=>{
+      if(value==null||value==='') return '';
+      if(key==='balance'&&numeric(value)) return fmt(value)+' MT';
+      if(key==='warehouse') return warehouseName(db,value);
+      if(key==='archived') return value?'Archived':'Active';
+      return String(value);
+    };
+    const previous=format(before?.[key]), current=format(after[key]);
+    if(previous===current||(!before&&key==='archived'&&!after.archived)) return '';
+    return `<div><dt>${esc(label)}</dt><dd>${before?`${esc(previous||'—')} → `:''}${esc(current||'—')}</dd></div>`;
+  }).join('');
+}
+function historyEntry({row,stock,transaction}) {
+  const tx=transaction?.after||transaction?.before;
+  const voided=transaction?.action==='Transaction voided'||stock?.action==='Transaction reversal';
+  const edited=transaction?.action==='Transaction details updated';
+  const type=tx?.type||stock?.action||row.action;
+  const title=voided&&tx?.type?type+' voided':edited&&tx?.type?type+' details updated':type;
+  const [glyph,tone]=voided?['history','grey']:edited?['edit','grey']:movementTone(type);
+  const balance=stock?.after?.balance??(transaction?.action==='Transaction recorded'?tx?.balance:null);
+  let delta=stock?.delta;
+  if(!numeric(delta)&&stock?.before&&numeric(stock.before.balance)&&numeric(stock.after?.balance)) delta=round(stock.after.balance-stock.before.balance);
+  if(!numeric(delta)&&transaction?.action==='Transaction recorded') delta=tx?.delta;
+  if(!numeric(delta)&&voided&&numeric(tx?.delta)) delta=-tx.delta;
+  const change=numeric(delta)&&Number(delta)!==0;
+  const amount=change?(Number(delta)>0?'+':'−')+fmt(Math.abs(delta))+' MT':(edited||numeric(delta)?'No stock change':'');
+  const movement=row.movement||transaction?.recordId;
+  const when=Number.isFinite(Date.parse(row.at))?timeText(row.at):'';
+  const metadata=[warehouseName(db,row.warehouse),when,row.user].filter(Boolean).map(esc).join(' · ');
+  const notes=[...new Set([stock?.reason,transaction?.reason,row.reason].filter(Boolean))];
+  let changes='';
+  if(stock) {
+    changes=historyChanges([...stockCols,['archived','Record status']],stock.before,stock.after);
+    changes+=historyChanges([['weightKg','Weight per item (kg)'],['density','Density (kg/L)']],stock.before?.packaging,stock.after?.packaging||{});
+  }
+  if(edited) changes+=historyChanges(cols,transaction.before,transaction.after);
+  return `<details class="history-entry"><summary>
+    <span class="activity-icon tone-${tone}">${icon(glyph)}</span>
+    <span class="history-name"><strong>${esc(title)}</strong><small>${metadata}</small></span>
+    <span class="history-amount"><strong class="${change?(delta>0?'positive':'negative'):''}">${amount}</strong>${numeric(balance)?`<small>Warehouse balance ${fmt(balance)} MT</small>`:''}</span>
+    <span class="history-chevron">${icon('chevron-right')}</span></summary>
+    <div class="history-detail">${notes.map(note=>`<p>${esc(note)}</p>`).join('')}${changes?`<dl>${changes}</dl>`:''}
+    ${movement?link('View transaction '+movement,'tx-detail',safeId(movement)):''}${!movement&&!changes&&!notes.length?'<p>No additional details recorded.</p>':''}</div></details>`;
+}
 function history(code,warehouse='',confirmation='') {
   const events=db.audit.filter(row=>row.code===code);
   const item=warehouse?stockAt(db,code,warehouse):null;
   const product=item?.product || db.stock.find(row=>row.code===code)?.product || events[0]?.product || '';
   const addTransaction=item?button('New Transaction','plus','history-tx',{primary:true,data:`${safeId(code)} ${safeId(warehouse,'warehouse')}`}):'';
+  const days=new Map();
+  for(const entry of stockHistoryEntries(events)) {
+    const day=Number.isFinite(Date.parse(entry.row.at))?getDay(entry.row.at):'';
+    if(!days.has(day)) days.set(day,[]);
+    days.get(day).push(historyEntry(entry));
+  }
+  const timeline=Array.from(days,([day,entries])=>`<section class="history-day"><h3>${day?dayText(day):'Date unavailable'}</h3><div class="history-list">${entries.join('')}</div></section>`).join('');
+  const onHand=total(records(db).filter(row=>row.code===code));
   openModal('Stock History',`${code} · ${product}`,
-  `${confirmation?`<p class="flash success" role="status">${esc(confirmation)}</p>`:''}<div class="table-wrap" tabindex="0" aria-label="Stock audit history"><table class="audit-table"><thead><tr><th>Date and time</th><th>User</th><th>Action / Record</th><th>Warehouse</th><th>Previous value</th><th>New value</th><th>Reason / Comment</th></tr></thead><tbody>
-  ${events.map(row=>`<tr><td>${dateTime(row.at)}</td><td>${esc(row.user)}</td><td><strong>${esc(row.action)}</strong><span class="sub">${esc(row.kind)} · ${row.movement?link(row.movement,'tx-detail',safeId(row.movement)):esc(row.code)}</span></td><td>${esc(warehouseName(db,row.warehouse))}</td><td>${row.before?auditValue(row.before,row.kind):'—'}</td><td>${row.after?auditValue(row.after,row.kind):'—'}</td><td>${esc(row.reason)||'—'}</td></tr>`).join('')||empty(7,'No audit history.')}</tbody></table></div>`,button('Close',null,'close')+addTransaction,true);
-}
-function auditValue(value,kind) {
-  if(kind==='Transaction') return `${esc(value.type)} <span class="sub">${fmt(value.delta)} MT</span>`;
-  return `<details class="audit-values"><summary>${fmt(value.balance)} MT · ${esc(value.archived?'Archived':stockStatus(value))}</summary><div class="sub">${esc(value.code)} · ${esc(value.product)}<br>${esc(value.sap)} · ${esc(value.pack)}<br>${esc(warehouseName(db,value.warehouse))}${value.comment?'<br>'+esc(value.comment):''}</div></details>`;
+    `${confirmation?`<p class="flash success" role="status">${esc(confirmation)}</p>`:''}<div class="history-total"><div><strong>Current stock</strong><small>All warehouses</small></div><b>${fmt(onHand)} MT</b></div>
+    ${timeline||'<p class="sub">No stock history for this item yet.</p>'}`,button('Close',null,'close')+addTransaction);
 }
 const depotColumns=[
   ['product','Item'],['code','Material Code'],['pack','Packaging Type'],['quantity','Quantity'],
