@@ -217,7 +217,8 @@ details .form-grid{margin-top:10px}
 .production-row>button{justify-self:start}
 
 .depot-entry{border:1px solid var(--line,#d8e0ea);border-radius:8px;padding:12px;margin-block:12px}
-.depot-entry>.btn{margin-top:10px}
+.depot-entry-actions{margin-top:10px}
+.depot-availability{margin:0}
 .depot-total,.depot-document tfoot{text-align:right}
 .depot-document tfoot td{white-space:nowrap;font-weight:700}
 #depot-print-sheet{display:none}

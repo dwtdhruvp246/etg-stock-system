@@ -1,6 +1,6 @@
 import {bindInlineSelect} from './search-select.js';
-import {zone,operator,warehouseName,partyName,directoryKinds,statuses,movements,cols,docFields,stockCols,today,stamp,round,numeric,nonNegative,isLow,isOut,stockStatus,records,stockAt,isTransfer,isRepacking,isProductionBatch,matchesMovement,canMoveBulk,canOpenStock,packageKg,stockPackagingUnits,stockPackaging,stockPackagingMt,repackWeight,calculate,varianceTone,saveStock,saveTransaction,saveDirectoryEntry,archiveDirectoryEntry,updateTransactionDetails,voidTransaction,audit,uid,setOperator,emptyStockState} from './model.js?v=stock-packaging-1';
-import {AccessError,account,restoreSession,signIn,signOut,accessRole,fetchStock,writeStock,depotAssignment,fetchDepotCatalog,fetchDepotOrders,submitDepotOrder,saveManagedDepotOrder,changeDepotOrderStatus,deleteDepotOrder,uploadDepotProducts,saveDepotRemarks} from './backend.js?v=depot-catalog-1';
+import {zone,operator,warehouseName,partyName,directoryKinds,statuses,movements,cols,docFields,stockCols,today,stamp,round,numeric,nonNegative,isLow,isOut,stockStatus,records,stockAt,isTransfer,isRepacking,isProductionBatch,matchesMovement,canMoveBulk,canOpenStock,packageKg,stockPackagingUnits,stockPackaging,stockPackagingMt,repackWeight,calculate,varianceTone,saveStock,saveTransaction,saveDirectoryEntry,archiveDirectoryEntry,updateTransactionDetails,voidTransaction,audit,uid,setOperator,emptyStockState} from './model.js?v=shared-depot-stock-1';
+import {AccessError,account,restoreSession,signIn,signOut,accessRole,fetchStock,writeStock,depotAssignment,fetchDepotCatalog,fetchDepotOrders,submitDepotOrder,saveManagedDepotOrder,changeDepotOrderStatus,deleteDepotOrder,saveDepotRemarks} from './backend.js?v=shared-depot-stock-1';
 import {readTable,makeCsv,makeSheet,makePdf,download} from './files.js?v=depot-remarks-1';
 
 const icons={
@@ -528,7 +528,7 @@ function stockEditor(id) {
     ${field('Weight per item (kg)',input('unitWeightKg',packaging?.weightKg,'number','min="0" step="any"'))}
     ${field('Density (kg/L)',input('density',packaging?.density,'number','min="0" step="any"'),'Use the density shown on the product specification.')}
     ${field('Warehouse',select('warehouse',warehouseOptions(),existing.warehouse,'Select warehouse','required'))}
-    ${field('Packages in stock',input('packageCount',row?'':1,'number','min="0" step="1"'),'Leave blank to enter the balance in MT directly.')}
+    ${field('Packages in stock',input('packageCount',row?'':1,'number','min="0" step="1"'),row?'Leave blank to enter the balance in MT directly.':'One or more packages records a Stock Received transaction. Leave blank to enter MT directly.')}
     <div>${field('Balance (MT)',input('balance',existing.balance,'number','min="0" step="0.001" required'))}
     <small class="sub" id="stock-packaging-weight" aria-live="polite"></small></div>
     ${field('Stock status',select('status',Object.keys(statuses),existing.status,'','required'))}
@@ -624,6 +624,12 @@ const depotColumns=[
 ];
 const depotNumericColumn=key=>['quantity','mt','average_sales','system_stock','physical_stock'].includes(key)?'t-number':'';
 const lineRemarks=(order,line)=>(order.remarks||[]).find(item=>item.code===line.code&&item.pack===line.pack)?.remarks??line.remarks??'';
+const depotRequestLabel=line=>line.stock_request?'Item requested':line.available_mt!=null?'In stock at submission':'';
+const depotRequestCount=order=>order.lines.filter(line=>line.stock_request).length;
+const depotRequestSummary=order=>{
+  const count=depotRequestCount(order);
+  return count?'<span class="sub">'+count+' stock request'+(count===1?'':'s')+'</span>':'';
+};
 const depotOrderNumber=order=>'DO-'+String(order.order_number).padStart(5,'0');
 
 function depotOrderRows() {
@@ -633,7 +639,7 @@ function depotOrderRows() {
     return (!depot||order.depot===depot)&&(!status||order.status===status)
       &&(!start||day>=start)&&(!end||day<=end)
       &&(!search.trim()||[depotOrderNumber(order),order.depot,order.submitted_by,
-        ...order.lines.flatMap(line=>[line.code,line.product])].some(value=>match(value,search)));
+        ...order.lines.flatMap(line=>[line.code,line.product,line.sap])].some(value=>match(value,search)));
   });
   const newest=(a,b)=>new Date(b.created_at)-new Date(a.created_at)||b.order_number-a.order_number;
   const sorters={
@@ -645,7 +651,7 @@ function depotOrderRows() {
   matching.sort(sorters[sort]||newest);
   return matching.map(order=>`<tr><td>${link(depotOrderNumber(order),'depot-detail',safeId(order.id))}</td>
     <td>${esc(order.depot)}</td><td>${esc(dateTime(order.created_at))}</td><td>${esc(order.submitted_by)}</td>
-    <td class="t-number">${fmt(order.total_mt)} MT</td><td>${depotStatusBadge(order.status)}</td><td>${button('View',null,'depot-detail',{data:safeId(order.id)})}</td></tr>`).join('')||empty(7,orders.length?'No orders match your search or filters.':'No depot orders have been placed yet.');
+    <td class="t-number">${fmt(order.total_mt)} MT</td><td>${depotStatusBadge(order.status)}${depotRequestSummary(order)}</td><td>${button('View',null,'depot-detail',{data:safeId(order.id)})}</td></tr>`).join('')||empty(7,orders.length?'No orders match your search or filters.':'No depot orders have been placed yet.');
 }
 
 const isOutstandingOrder=order=>order.status==='pending'||order.status==='preparing';
@@ -693,7 +699,7 @@ function depotOrdersPage() {
   const sortChoices=[['newest','Newest first'],['oldest','Oldest first'],['depot','Depot A–Z'],
     ['heaviest','Highest tonnage'],['lightest','Lowest tonnage']];
   const header=pageHead('Depot Orders',assignedDepot?esc(assignedDepot)+' · Your order history':'Orders submitted by depot supervisors.',
-    (isFullAccess()?button('Upload Depot Products','upload','depot-catalog'): '')+(canPlaceDepotOrder()?button('New Depot Order','plus','depot-new',{primary:true}):''));
+    canPlaceDepotOrder()?button('New Depot Order','plus','depot-new',{primary:true}):'');
   const totals=canChangeDepotStatus()&&showOutstandingDepotTotals;
   const tabs=canChangeDepotStatus()?`<div class="toolbar depot-order-filters" role="group" aria-label="Depot order views">
     ${button('Orders',null,'depot-show-orders',{primary:!totals,attrs:`aria-pressed="${!totals}"`})}
@@ -722,20 +728,27 @@ function depotOrdersPage() {
     `<div class="table-wrap" tabindex="0"><table><thead><tr><th>Order</th><th>Depot</th><th>Order date and time (CAT)</th><th>Placed by</th><th class="t-number">Total tonnage</th><th>Status</th><th>Action</th></tr></thead><tbody id="depot-orders-body">${depotOrderRows()}</tbody></table></div>`;
 }
 
+const depotChoiceLabel=item=>[item.product,item.code,item.sap].filter(Boolean).join(' · ');
 const depotOrderRow=()=>`<section class="depot-entry">
   <div class="form-grid three">
-    ${field('Item',input('','','search','data-depot-item-search role="combobox" aria-autocomplete="list" aria-expanded="false" placeholder="Type item name" autocomplete="off"')+
-      select('item',catalog.map((item,index)=>[index,item.product]),'','Select item','hidden'))}
-    ${field('Material Code',input('code','','text','required maxlength="120" autocomplete="off" placeholder="Enter material code"'))}
-    ${field('Packaging Type (UOM)',input('pack','','text','maxlength="120" required'))}
+    ${field('Item',input('','','search','data-depot-item-search role="combobox" aria-autocomplete="list" aria-expanded="false" placeholder="Product, material code or SAP name" autocomplete="off"')+
+      select('item',catalog.map((item,index)=>[index,depotChoiceLabel(item)]),'','Select item','hidden'))}
+    ${field('Product name',input('product','','text','maxlength="240"'))}
+    ${field('Material Code',input('code','','text','required maxlength="120" readonly'))}
+    ${field('SAP name',input('sap','','text','maxlength="100" readonly'))}
+    ${field('Packaging Type (UOM)',input('pack','','text','maxlength="120" required readonly'))}
     ${field('Quantity',input('quantity','','number','required min="0.001" step="0.001" max="1000000000"'))}
     ${field('MT',input('mt','','number','required min="0.001" step="0.001" max="1000000000"'))}
+    <p class="flash full depot-availability" data-depot-availability role="status" hidden></p>
     ${field('Average Sales (Daily)',input('average_sales','','number','required min="0" step="0.001" max="1000000000"'))}
-    ${field('System Stock (QTY)',input('system_stock','','number','required min="0" step="0.001" max="1000000000"'))}
-    ${field('Physical Stock',input('physical_stock','','number','required min="0" step="0.001" max="1000000000"'))}
+    ${field('Depot System Stock (QTY)',input('system_stock','','number','required min="0" step="0.001" max="1000000000"'))}
+    ${field('Depot Physical Stock',input('physical_stock','','number','required min="0" step="0.001" max="1000000000"'))}
     ${field('Remarks',textarea('remarks','','maxlength="2000"'))}
   </div>
-  <button type="button" class="btn" data-depot-row="remove">Remove item</button>
+  <div class="toolbar depot-entry-actions">
+    <button type="button" class="btn" data-depot-row="unlisted">Request an unlisted item</button>
+    <button type="button" class="btn" data-depot-row="remove">Remove item</button>
+  </div>
 </section>`;
 
 async function depotOrderEditor(order) {
@@ -743,20 +756,16 @@ async function depotOrderEditor(order) {
   const generation=workspaceGeneration;
   const depot=order?.depot||assignedDepot;
   const title=order?'Edit Depot Order':'New Depot Order';
-  openModal(title,esc(depot),'<p role="status">Loading items…</p>');
+  openModal(title,depot,'<p role="status">Loading items…</p>');
   const itemRequest=dialog.querySelector('[role="status"]');
   try {
     const items=await fetchDepotCatalog();
     if(generation!==workspaceGeneration||!itemRequest.isConnected||!dialog.open) return;
     catalog=items;
     depotOrderRequest=order?.id||uid();
-    if(!catalog.length) {
-      itemRequest.textContent='Upload depot products from the Depot Orders page before placing an order.';
-      return;
-    }
-    openModal(title,esc(depot),`<form id="depot-order-form" data-edit="${Boolean(order)}">
+    openModal(title,depot,`<form id="depot-order-form" data-edit="${Boolean(order)}">
       ${isFullAccess()?field('Depot',input('depot',depot,'text','required maxlength="120"')):''}
-      <p class="sub">Enter daily sales and both stock counts using the same unit as the order quantity. MT is calculated when the packaging specifies a weight in kg.</p>
+      <p class="sub">Choose a Stock Management item or request an unlisted item. Enter MT when a package weight is unavailable. Use the same unit for order quantity, daily sales and local depot stock counts.</p>
       <div id="depot-order-lines">${(order?.lines||[null]).map(()=>depotOrderRow()).join('')}</div>
       <button type="button" class="btn" data-depot-row="add">Add item</button>
       <p class="depot-total">Total tonnage <strong id="depot-total">0.00 MT</strong></p>${statusBox}
@@ -765,21 +774,21 @@ async function depotOrderEditor(order) {
       const search=setupDepotItemSearch(row);
       const line=order?.lines[index];
       if(!line) return;
-      const exact=catalog.findIndex(item=>item.code===line.code&&item.product===line.product);
-      const itemIndex=exact>=0?exact:catalog.findIndex(item=>item.code===line.code);
-      const item=row.querySelector('[name="item"]');
-      if(itemIndex>=0) {
-        item.value=String(itemIndex);
-        search.value=item.selectedOptions[0].text;
-        row.querySelector('[name="code"]').value=catalog[itemIndex].code;
+      const picker=row.querySelector('[name="item"]');
+      const exact=catalog.findIndex(item=>item.code===line.code&&item.pack===line.pack);
+      if(exact>=0) picker.value=String(exact);
+      else {
+        const current=catalog.find(item=>item.code===line.code);
+        row.historicalMaterial={...line,available_mt:current?.available_mt??0,
+          weight_kg:line.weight_kg??packageKg(line)};
+        picker.add(new Option(depotChoiceLabel(line)+' · order history','historical'));
+        picker.value='historical';
       }
-      for(const name of ['quantity','average_sales','system_stock','physical_stock']) {
-        row.querySelector(`[name="${name}"]`).value=line[name];
+      search.value=picker.selectedOptions[0].text;
+      for(const name of ['quantity','average_sales','system_stock','physical_stock','remarks','mt']) {
+        row.querySelector(`[name="${name}"]`).value=line[name]??'';
       }
-      row.querySelector('[name="pack"]').value=line.pack;
-      row.querySelector('[name="remarks"]').value=line.remarks||'';
-      updateDepotTotal(row.querySelector('[name="pack"]'));
-      row.querySelector('[name="mt"]').value=line.mt;
+      updateDepotLine(row,true,true);
     });
     updateDepotTotal();
   } catch(error) {
@@ -788,53 +797,56 @@ async function depotOrderEditor(order) {
 }
 
 function setupDepotItemSearch(row) {
-  const select=row.querySelector('[name="item"]');
+  const picker=row.querySelector('[name="item"]');
   const search=row.querySelector('[data-depot-item-search]');
-  select.value='';
+  picker.value='';
+  picker.options[0].disabled=true;
+  picker.setAttribute('aria-label','product, material code or SAP name');
   search.removeAttribute('name');
-  bindInlineSelect(search,select);
-  const code=row.querySelector('[name="code"]');
-  code.addEventListener('input',()=>{
-    const entered=code.value.trim().toLowerCase();
-    const current=select.value===''?null:catalog[Number(select.value)];
-    if(current?.code.toLowerCase()===entered) return;
-    const matches=catalog.filter(item=>item.code.toLowerCase()===entered);
-    const products=new Set(matches.map(item=>item.product));
-    const match=products.size===1?matches[0]:null;
-    select.value=match?String(catalog.indexOf(match)):'';
-    search.value=match?.product||'';
-    code.setCustomValidity(!entered||match?'':products.size>1
-      ?'This code matches multiple products. Select the item by name.'
-      :'Enter a material code from the catalog.');
-    if(match) {
-      code.value=match.code;
-      const pack=row.querySelector('[name="pack"]');
-      pack.value=match.pack;
-      updateDepotTotal(pack);
-    }
-  });
+  bindInlineSelect(search,picker);
+  updateDepotLine(row);
   return search;
 }
 
-function updateDepotTotal(changed) {
+function selectedDepotMaterial(row) {
+  const selected=row.querySelector('[name="item"]').value;
+  if(selected==='historical') return row.historicalMaterial;
+  return selected===''?null:catalog[Number(selected)];
+}
+
+function updateDepotLine(row,selectionChanged=false,editing=false) {
+  const field=name=>row.querySelector(`[name="${name}"]`);
+  const manual=row.dataset.unlisted==='true';
+  const item=manual?null:selectedDepotMaterial(row);
+  const search=row.querySelector('[data-depot-item-search]');
+  search.closest('label').hidden=manual;
+  field('product').closest('label').hidden=!manual;
+  field('product').required=manual;
+  field('product').disabled=!manual;
+  for(const name of ['code','sap','pack']) {
+    field(name).readOnly=!manual;
+    if(selectionChanged) field(name).value=item?.[name]??'';
+  }
+  row.querySelector('[data-depot-row="unlisted"]').textContent=manual?'Choose a stock item':'Request an unlisted item';
+  const kg=manual?packageKg({pack:field('pack').value}):Number(item?.weight_kg);
+  const weight=field('mt');
+  weight.readOnly=kg>0;
+  if(kg>0) weight.value=field('quantity').value===''?'':round(Number(field('quantity').value)*kg/1000);
+  else if(selectionChanged&&!editing) weight.value='';
+  const availability=row.querySelector('[data-depot-availability]');
+  const available=Number(item?.available_mt??0);
+  availability.hidden=!manual&&!item;
+  if(availability.hidden) return;
+  availability.classList.toggle('warn',available<=0||Number(weight.value)>available);
+  if(manual) availability.textContent='Unlisted item · will be sent as a stock request.';
+  else if(available<=0) availability.textContent='Out of stock · will be sent as a stock request.';
+  else availability.textContent='In stock · '+fmt(available)+' MT across all warehouses'+
+    (Number(weight.value)>available?' · order exceeds current stock.':'.');
+}
+
+function updateDepotTotal() {
   const form=document.getElementById('depot-order-form');
   if(!form) return;
-  const row=changed?.closest('.depot-entry');
-  if(row) {
-    const itemIndex=row.querySelector('[name="item"]').value;
-    const item=itemIndex===''?null:catalog[Number(itemIndex)];
-    const field=name=>row.querySelector(`[name="${name}"]`);
-    if(changed.name==='item') {
-      field('code').value=item?.code||'';
-      field('code').setCustomValidity('');
-      field('pack').value=item?.pack||'';
-    }
-    const kg=Number(field('pack').value.match(/([0-9]+(?:\.[0-9]+)?)\s*kg\b/i)?.[1]||0);
-    const weight=field('mt');
-    weight.readOnly=kg>0;
-    if(kg>0) weight.value=round(Number(field('quantity').value)*kg/1000);
-    else if(changed.name==='item') weight.value='';
-  }
   const total=[...form.querySelectorAll('[name="mt"]')].reduce((sum,input)=>sum+Number(input.value),0);
   document.getElementById('depot-total').textContent=fmt(round(total))+' MT';
 }
@@ -846,13 +858,24 @@ dialog.addEventListener('click',event=>{
   if(button.dataset.depotRow==='add'&&list.children.length<100) {
     list.insertAdjacentHTML('beforeend',depotOrderRow());
     setupDepotItemSearch(list.lastElementChild).focus();
-  } else if(button.dataset.depotRow==='remove'&&list.children.length>1) {
-    button.closest('.depot-entry').remove();
+  } else if(button.dataset.depotRow==='remove') {
+    if(list.children.length>1) button.closest('.depot-entry').remove();
+  } else if(button.dataset.depotRow==='unlisted') {
+    const row=button.closest('.depot-entry');
+    const manual=row.dataset.unlisted!=='true';
+    row.dataset.unlisted=String(manual);
+    row.querySelector('[name="item"]').value='';
+    row.querySelector('[data-depot-item-search]').value='';
+    row.querySelector('[name="product"]').value='';
+    updateDepotLine(row,true);
+    row.querySelector(manual?'[name="product"]':'[data-depot-item-search]').focus();
   }
   updateDepotTotal();
 });
 for(const type of ['input','change']) dialog.addEventListener(type,event=>{
-  if(event.target.form?.id==='depot-order-form'&&!event.target.hasAttribute('data-depot-item-search')) updateDepotTotal(event.target);
+  if(event.target.form?.id!=='depot-order-form'||!['item','quantity','pack','mt'].includes(event.target.name)) return;
+  updateDepotLine(event.target.closest('.depot-entry'),event.target.name==='item');
+  updateDepotTotal();
 });
 
 dialog.addEventListener('submit',async event=>{
@@ -863,17 +886,24 @@ dialog.addEventListener('submit',async event=>{
   if(!canPlaceDepotOrder()||!button||button.disabled) return;
   const lines=[...form.querySelectorAll('.depot-entry')].map(row=>{
     const read=name=>row.querySelector(`[name="${name}"]`).value;
-    const item=read('item');
-    if(item===''||!catalog[Number(item)]) return null;
-    const {code,product}=catalog[Number(item)];
-    if(read('code').trim().toLowerCase()!==code.toLowerCase()) return null;
+    const item=selectedDepotMaterial(row);
+    const manual=row.dataset.unlisted==='true';
+    if(!item&&!manual) return null;
+    const code=manual?read('code').trim().toUpperCase():item.code;
     const pack=read('pack').trim();
+    const product=manual?read('product').trim():item.product;
+    const sap=read('sap').trim();
     const numbers=Object.fromEntries(['quantity','mt','average_sales','system_stock','physical_stock']
       .map(name=>[name,read(name)===''?NaN:Number(read(name))]));
-    return {code,pack,...numbers,remarks:read('remarks'),product};
+    if(!code||!pack||!product||!Object.values(numbers).every(Number.isFinite)||numbers.quantity<=0||numbers.mt<=0) return null;
+    return {code,pack,product,sap,...numbers,remarks:read('remarks'),unlisted:manual};
   });
-  if(lines.some(line=>!line||!line.pack||!Object.values(line).slice(2,-2).every(Number.isFinite)||line.quantity<=0||line.mt<=0)) {
-    formStatus('Select each item and enter its packaging, quantities, and a positive weight.');
+  if(lines.some(line=>!line)) {
+    formStatus('Select a stock item or fill in its request details. Enter a positive quantity and a weight of at least 0.001 MT.');
+    return;
+  }
+  if(lines.some(line=>line.unlisted&&catalog.some(item=>item.code.toUpperCase()===line.code.toUpperCase()))) {
+    formStatus('This material code is in Stock Management. Use Choose a stock item to select it.');
     return;
   }
   if(new Set(lines.map(line=>JSON.stringify([line.code,line.pack]))).size!==lines.length) {
@@ -902,10 +932,11 @@ dialog.addEventListener('submit',async event=>{
 function depotOrderDocument(order,editable=false) {
   return `<div class="depot-document"><h2>${esc(order.depot)} · ${depotOrderNumber(order)}</h2>
     <p>Placed by ${esc(order.submitted_by)} · ${esc(dateTime(order.created_at))} CAT · ${esc(depotStatusLabel(order.status))}</p>
-    <div class="table-wrap"><table><thead><tr>${depotColumns.map(([key,label])=>`<th class="${depotNumericColumn(key)}">${esc(label)}</th>`).join('')}<th>Remarks</th></tr></thead>
-    <tbody>${order.lines.map((line,index)=>`<tr>${depotColumns.map(([key])=>`<td class="${depotNumericColumn(key)}">${esc(typeof line[key]==='number'?fmt(line[key]):line[key])}</td>`).join('')}<td class="depot-line-remarks">${editable?textarea('remark-'+index,lineRemarks(order,line),
+    <div class="table-wrap"><table><thead><tr>${depotColumns.map(([key,label])=>`<th class="${depotNumericColumn(key)}">${esc(label)}</th>`).join('')}<th>Availability at submission</th><th>Remarks</th></tr></thead>
+    <tbody>${order.lines.map((line,index)=>`<tr>${depotColumns.map(([key])=>`<td class="${depotNumericColumn(key)}">${esc(typeof line[key]==='number'?fmt(line[key]):line[key])}${key==='product'&&line.sap?'<span class="sub">'+esc(line.sap)+'</span>':''}</td>`).join('')}
+    <td>${line.stock_request?badge('Item requested','amber'):line.available_mt!=null?esc(fmt(line.available_mt)+' MT'):'—'}</td><td class="depot-line-remarks">${editable?textarea('remark-'+index,lineRemarks(order,line),
       `maxlength="2000" aria-label="Remarks for ${esc(line.product)}"`):esc(lineRemarks(order,line))}</td></tr>`).join('')}</tbody>
-    <tfoot><tr><th colspan="7">Total tonnage</th><td class="t-number">${fmt(order.total_mt)} MT</td><td></td></tr></tfoot></table></div></div>`;
+    <tfoot><tr><th colspan="4">Total tonnage</th><td class="t-number">${fmt(order.total_mt)} MT</td><td colspan="5"></td></tr></tfoot></table></div></div>`;
 }
 function depotOrderDetail(id) {
   const order=orders.find(order=>order.id===id);
@@ -985,8 +1016,8 @@ function exportDepotOrder(id,format) {
     return;
   }
   const rows=[
-    depotColumns.map(([,label])=>label),
-    ...order.lines.map(line=>depotColumns.map(([key])=>line[key])),
+    [...depotColumns.map(([,label])=>label),'Stock request'],
+    ...order.lines.map(line=>[...depotColumns.map(([key])=>line[key]),line.stock_request?'Item requested':'']),
     ['Total tonnage','','','',fmt(order.total_mt)+' MT'],
   ];
   const title=`${depotOrderNumber(order)} · ${order.depot}`;
@@ -994,15 +1025,6 @@ function exportDepotOrder(id,format) {
 }
 
 
-function depotCatalogEditor() {
-  if(!isFullAccess()) return;
-  openModal('Upload Depot Products','Upload an Excel or CSV list for depot ordering.',
-    `<form id="depot-catalog-form">
-      <p>Use Material Code and Product columns. Supervisors enter packaging when ordering. Existing uploads with a packaging column are also accepted. For repeated rows with the same code and packaging, the last row is used.</p>
-      ${field('Product list','<input type="file" name="file" accept=".xlsx,.csv" required>')}
-      ${statusBox}</form>`,button('Template','download','depot-catalog-template')+modalButtons('Review upload','depot-catalog-form'),true);
-}
-let depotUpload=[];
 let remarksEditing=null;
 function exportDepotExcel(id) {
   if(!canChangeDepotStatus()) return;
@@ -1011,67 +1033,32 @@ function exportDepotExcel(id) {
   const columns=[['code','Material Code'],['product','Product'],['pack','Packaging Type (UOM)'],['quantity','Quantity'],
     ['mt','MT'],['average_sales','Average Sales (Daily)'],['system_stock','System Stock'],['physical_stock','Physical Stock']];
   const rows=[['Depot',order.depot],['Order',depotOrderNumber(order)],['Date and time (CAT)',dateTime(order.created_at)],
-    ['Status',depotStatusLabel(order.status)],[],[...columns.map(([,label])=>label),'Remarks'],
-    ...order.lines.map(line=>[...columns.map(([key])=>line[key]),lineRemarks(order,line)]),
-    ['Total tonnage (MT)',Number(order.total_mt),'','','','','','','']];
+    ['Status',depotStatusLabel(order.status)],[],[...columns.map(([,label])=>label),'Remarks','SAP Name','Warehouse Stock at Submission (MT)','Availability'],
+    ...order.lines.map(line=>[...columns.map(([key])=>line[key]),lineRemarks(order,line),line.sap,line.available_mt,depotRequestLabel(line)]),
+    ['Total tonnage (MT)',Number(order.total_mt)]];
   download(makeSheet(rows,{tableStart:5}),depotOrderNumber(order)+'.xlsx');
 }
 dialog.addEventListener('submit',async event=>{
   const form=event.target;
-  if(!['depot-catalog-form','depot-catalog-confirm','depot-remarks-form'].includes(form.id)) return;
+  if(form.id!=='depot-remarks-form'||!canChangeDepotStatus()||!remarksEditing) return;
   event.preventDefault();
   const submitter=event.submitter;
   if(!submitter||submitter.disabled) return;
   submitter.disabled=true;
   const generation=workspaceGeneration;
   try {
-    if(form.id==='depot-catalog-form') {
-      if(!isFullAccess()) return;
-      const file=new FormData(form).get('file');
-      if(!file?.size||file.size>10000000) throw Error('Choose a non-empty file below 10 MB.');
-      const rows=await readTable(file);
-      if(generation!==workspaceGeneration||!form.isConnected) return;
-      const normalize=value=>String(value||'').toLowerCase().replace(/[^a-z0-9]/g,'');
-      const headings=rows[0]?.map(normalize)||[];
-      const find=names=>headings.findIndex(value=>names.includes(value));
-      const code=find(['materialcode','code']),product=find(['product','item','productname','description']),pack=find(['packagingtypeuom','packagingtype','uom','packaging','pack']);
-      if(code<0||product<0) throw Error('Include Material Code and Product headings.');
-      const products=rows.slice(1).filter(row=>row.some(value=>String(value??'').trim())).map((row,index)=>{
-        const item={code:String(row[code]??'').trim(),product:String(row[product]??'').trim(),pack:pack<0?'':String(row[pack]??'').trim()};
-        if(!item.code||!item.product||item.code.length>120||item.product.length>240||item.pack.length>120) throw Error('Check product details on row '+(index+2)+'.');
-        return item;
-      });
-      if(!products.length||products.length>5000) throw Error('Upload between 1 and 5,000 products.');
-      const data=[...new Map(products.map(item=>[JSON.stringify([item.code,item.pack]),item])).values()];
-      depotUpload=data;
-      openModal('Review Depot Products',data.length+' products',
-        `<form id="depot-catalog-confirm"><div class="table-wrap"><table><thead><tr><th>Material Code</th><th>Product</th><th>Packaging Type (UOM)</th></tr></thead>
-        <tbody>${data.slice(0,100).map(item=>`<tr><td>${esc(item.code)}</td><td>${esc(item.product)}</td><td>${esc(item.pack)}</td></tr>`).join('')}</tbody></table></div>
-        <p>Showing up to 100 rows. Saving applies all ${data.length} products to the depot catalog.</p>${statusBox}</form>`,
-        modalButtons('Save products','depot-catalog-confirm'),true);
-    } else if(form.id==='depot-catalog-confirm') {
-      if(!isFullAccess()||!depotUpload.length) return;
-      await uploadDepotProducts(depotUpload);
-      if(generation!==workspaceGeneration) return;
-      depotUpload=[];dialog.close();toast('Depot products saved.');
-    } else {
-      if(!canChangeDepotStatus()||!remarksEditing) return;
-      const order=remarksEditing;
-      const values=new FormData(form);
-      const remarks=order.lines.map((line,index)=>({code:line.code,pack:line.pack,remarks:String(values.get('remark-'+index)||'')}));
-      await saveDepotRemarks(order,remarks);
-      const history=await fetchDepotOrders();
-      if(generation!==workspaceGeneration) return;
-      orders=history;
-      if(form.isConnected) depotOrderDetail(order.id);
-      toast('Remarks saved.');
-    }
+    const order=remarksEditing;
+    const values=new FormData(form);
+    const remarks=order.lines.map((line,index)=>({code:line.code,pack:line.pack,remarks:String(values.get('remark-'+index)||'')}));
+    await saveDepotRemarks(order,remarks);
+    const history=await fetchDepotOrders();
+    if(generation!==workspaceGeneration) return;
+    orders=history;
+    if(form.isConnected) depotOrderDetail(order.id);
+    toast('Remarks saved.');
   } catch(error) {
-    if(form.isConnected) {
-      const status=form.querySelector('[data-remarks-status]');
-      if(status) { status.hidden=false; status.textContent=error.message; }
-      else formStatus(error.message);
-    }
+    const status=form.querySelector('[data-remarks-status]');
+    if(form.isConnected) { status.hidden=false; status.textContent=error.message; }
   } finally {submitter.disabled=false;}
 });
 
@@ -1529,8 +1516,6 @@ const actions={
   'depot-show-totals':()=>{if(canChangeDepotStatus()){showOutstandingDepotTotals=true;render(true);}},
   'depot-clear-outstanding':()=>{view.depotOutstanding=outstandingFilters();render(true);},
   'depot-clear-filters':()=>{view.depotOrders=depotFilters();render(true);},
-  'depot-catalog':depotCatalogEditor,
-  'depot-catalog-template':()=>download(makeSheet([['Material Code','Product']]),'depot-products-template.xlsx'),
   'depot-excel':target=>exportDepotExcel(target.dataset.id),
   'depot-new':()=>void depotOrderEditor(),
   'depot-edit':target=>{

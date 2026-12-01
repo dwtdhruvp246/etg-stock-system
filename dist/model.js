@@ -63,8 +63,9 @@ function stockPackagingKg({size,unit,weightKg,density}) {
 export function packageKg(item) {
   const packaging = stockPackaging(item);
   if (packaging) return stockPackagingKg(packaging);
-  const match=item?.pack?.replaceAll(',', '').match(/([\d.]+)\s*(kg|mt|t|tonnes?|tons?)\b/i);
-  return match?Number(match[1])*(match[2].toLowerCase()==='kg'?1:1000)||null:null;
+  const match=item?.pack?.replaceAll(',', '').match(/(\d+(?:\.\d+)?|\.\d+)\s*(kg|g|mt|t|tonnes?|tons?)\b/i);
+  const factors={kg:1,g:0.001};
+  return match?Number(match[1])*(factors[match[2].toLowerCase()]??1000)||null:null;
 }
 
 export function stockPackagingMt(packaging,count) {
@@ -119,6 +120,7 @@ export function saveStock(db,values,id,at=stamp(),user=operator,source='') {
   let pack = String(values.pack||'').trim();
   let balance = values.balance;
   let packaging;
+  const opening = !old && !source && Number(values.packageCount) >= 1 && stockPackagingUnits.includes(values.packUnit);
   if (values.packUnit && values.packUnit !== 'custom') {
     const {packSize,packUnit,unitWeightKg,density,packageCount} = values;
     packaging = {size:Number(packSize),unit:packUnit};
@@ -150,6 +152,15 @@ export function saveStock(db,values,id,at=stamp(),user=operator,source='') {
   }
   const row = {id:old?.id || uid(),code,sap,product,pack,warehouse:values.warehouse,balance:round(Number(balance)),status:values.status,comment:String(values.comment||'').trim(),updatedAt:at,updatedBy:user,rev:uid(),archived:false};
   if (packaging) row.packaging = packaging;
+  if (opening) {
+    if (row.balance === 0) throw Error('Opening stock must round to at least 0.001 MT. Enter the full number of packages received.');
+    const delta = row.balance;
+    const date = new Intl.DateTimeFormat('sv-SE',{timeZone:zone}).format(new Date(at));
+    const notes = row.comment ? 'Opening stock · '+row.comment : 'Opening stock';
+    const quantity = {loadType:'bags',bags:Number(values.packageCount),weightKg:packageKg(row),expected:delta,variance:null,accounting:delta};
+    postMovement(db,{date,notes},[{row:{...row,balance:0},type:'Stock Received',delta,quantity,openingStatus:row.status}],{},at,user);
+    return db.stock.find(item=>item.id===row.id);
+  }
   if (old) db.stock[db.stock.indexOf(old)] = row;
   else db.stock.push(row);
   audit(db,{action:old?'Stock updated':'Stock item added',kind:'Stock',id:row.id,before:old,after:row,at,user,reason:source||row.comment,delta:round(row.balance-(old?.balance||0))});
@@ -291,11 +302,11 @@ function postMovement(db,values,legs,{transporter,client},at,user) {
     }
   }
   const group = uid();
-  return legs.map(({row,type,delta,quantity}) => {
+  return legs.map(({row,type,delta,quantity,openingStatus}) => {
     const transfer=isTransfer(type);
     const balance = round(row.balance+delta);
     const status = balance <= 0 ? 'Out of Stock' : ['Available','Low Stock','Out of Stock'].includes(row.status) ? (balance < 20 ? 'Low Stock' : 'Available') : row.status;
-    const updated = {...row,balance,status,updatedBy:user,updatedAt:at,rev:uid()};
+    const updated = {...row,balance,status:openingStatus??status,updatedBy:user,updatedAt:at,rev:uid()};
     const index = db.stock.findIndex(stock => stock.id === row.id);
     const before = index < 0 ? null : row;
     if(delta) {
