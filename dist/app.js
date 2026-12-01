@@ -1,5 +1,5 @@
 import {bindInlineSelect} from './search-select.js';
-import {zone,operator,warehouseName,partyName,directoryKinds,statuses,movements,cols,docFields,stockCols,today,stamp,round,numeric,nonNegative,isLow,isOut,stockStatus,records,stockAt,isTransfer,isRepacking,isProductionBatch,matchesMovement,canMoveBulk,canOpenStock,packageKg,repackWeight,calculate,varianceTone,saveStock,saveTransaction,saveDirectoryEntry,archiveDirectoryEntry,updateTransactionDetails,voidTransaction,audit,uid,setOperator,emptyStockState} from './model.js';
+import {zone,operator,warehouseName,partyName,directoryKinds,statuses,movements,cols,docFields,stockCols,today,stamp,round,numeric,nonNegative,isLow,isOut,stockStatus,records,stockAt,isTransfer,isRepacking,isProductionBatch,matchesMovement,canMoveBulk,canOpenStock,packageKg,stockPackagingUnits,stockPackaging,stockPackagingMt,repackWeight,calculate,varianceTone,saveStock,saveTransaction,saveDirectoryEntry,archiveDirectoryEntry,updateTransactionDetails,voidTransaction,audit,uid,setOperator,emptyStockState} from './model.js?v=stock-packaging-1';
 import {AccessError,account,restoreSession,signIn,signOut,accessRole,fetchStock,writeStock,depotAssignment,fetchDepotCatalog,fetchDepotOrders,submitDepotOrder,saveManagedDepotOrder,changeDepotOrderStatus,deleteDepotOrder,uploadDepotProducts,saveDepotRemarks} from './backend.js?v=depot-catalog-1';
 import {readTable,makeCsv,makeSheet,makePdf,download} from './files.js?v=depot-remarks-1';
 
@@ -513,18 +513,56 @@ function stockEditor(id) {
   const row=db.stock.find(item=>item.id===id);
   if(id&&(!row||row.archived)) return;
   const existing=row||{status:'Available',warehouse:view.stock.warehouse};
+  const packaging=stockPackaging(row);
+  const unit=packaging?.unit??(row?'custom':'kg');
   openModal(row?'Edit Stock Item':'Add Stock Item','Record material details and the warehouse balance.',
     `<form id="stock-form" class="form-grid">
     ${field('Material code',input('code',existing.code,'text','required maxlength="40"'))}
     ${field('SAP name',input('sap',existing.sap,'text','required maxlength="100"'))}
     ${field('Product name',input('product',existing.product,'text','required maxlength="100"'))}
-    ${field('Packaging',input('pack',existing.pack,'text','required maxlength="65" placeholder="50 kg bag"'))}
+    <fieldset class="stock-packaging"><legend>Packaging</legend><div>
+      ${input('packSize',packaging?.size,'number','min="0" step="any" aria-label="Packaging size" placeholder="Size"')}
+      ${select('packUnit',[...stockPackagingUnits,['custom','Bulk / other']],unit,'','aria-label="Packaging unit"')}
+    </div></fieldset>
+    ${field('Packaging description',input('pack',existing.pack,'text','maxlength="65" placeholder="Bulk (loose)"'))}
+    ${field('Weight per item (kg)',input('unitWeightKg',packaging?.weightKg,'number','min="0" step="any"'))}
+    ${field('Density (kg/L)',input('density',packaging?.density,'number','min="0" step="any"'),'Use the density shown on the product specification.')}
     ${field('Warehouse',select('warehouse',warehouseOptions(),existing.warehouse,'Select warehouse','required'))}
-    ${field('Balance (MT)',input('balance',existing.balance,'number','min="0" step="0.001" required'))}
+    ${field('Packages in stock',input('packageCount',row?'':1,'number','min="0" step="1"'),'Leave blank to enter the balance in MT directly.')}
+    <div>${field('Balance (MT)',input('balance',existing.balance,'number','min="0" step="0.001" required'))}
+    <small class="sub" id="stock-packaging-weight" aria-live="polite"></small></div>
     ${field('Stock status',select('status',Object.keys(statuses),existing.status,'','required'))}
     <div class="full">${field('Comments',textarea('comment',existing.comment,'maxlength="300"'))}</div>${statusBox}</form>
     ${row&&row.balance===0?button('Archive Stock Item',null,'archive-ask',{data:safeId(row.id)}):''}`,modalButtons('Save Stock Item','stock-form'));
   openEditor=row?{id:row.id,rev:row.rev}:null;
+  const form=dialog.querySelector('#stock-form');
+  form.elements.balance.dataset.manual=form.elements.balance.value;
+  updateStockPackaging(form);
+}
+function updateStockPackaging(form,changed) {
+  const el=form.elements;
+  const unit=el.packUnit.value, custom=unit==='custom';
+  for(const [name,visible,required] of [
+    ['pack',custom,true],['unitWeightKg',unit==='qty',true],['density',unit==='ml',true],['packageCount',!custom,false],
+  ]) {
+    el[name].closest('label').hidden=!visible;
+    el[name].disabled=!visible;
+    el[name].required=visible&&required;
+  }
+  el.packSize.disabled=custom;
+  el.packSize.required=!custom;
+  el.packSize.step=unit==='qty'?'1':'any';
+  const packaging={size:el.packSize.value,unit,weightKg:el.unitWeightKg.value,density:el.density.value};
+  const perPackage=stockPackagingMt(packaging,1);
+  const calculated=!custom&&(el.packageCount.value!==''||el.packageCount.validity.badInput);
+  const mt=calculated?stockPackagingMt(packaging,el.packageCount.value):null;
+  if(changed==='balance'&&!calculated) el.balance.dataset.manual=el.balance.value;
+  el.balance.readOnly=calculated;
+  if(changed!=='balance') el.balance.value=calculated?(mt===null?'':round(mt)):el.balance.dataset.manual;
+  const precise=new Intl.NumberFormat('en-ZW',{maximumSignificantDigits:8});
+  let preview=perPackage===null?'':precise.format(perPackage)+' MT per package';
+  if(mt!==null&&Number(mt.toPrecision(12))!==round(mt)) preview+=' · '+precise.format(mt)+' MT before rounding to 0.001 MT';
+  form.querySelector('#stock-packaging-weight').textContent=preview;
 }
 function directoryEditor(kind,id) {
   if(!Object.hasOwn(directoryKinds,kind)) return;
@@ -1063,7 +1101,7 @@ function txEditor(fromHistory=null) {
   <h3 id="transaction-quantity-heading">Quantities and weights</h3><div class="form-grid three">
   ${field('Load type',select('loadType',[['bags','Bagged'],['bulk','Bulk (loose)']],'bags'))}
   ${field('Number of bags',input('bags',0,'number','min="0" step="1"'))}
-  ${field('Weight per bag (kg)',input('weightKg',calculate({},item).kg,'number','min="0.001" step="0.001"'))}
+  ${field('Weight per bag (kg)',input('weightKg',calculate({},item).kg,'number','min="0" step="any"'))}
   ${field('Weighbridge weight (MT)',input('weigh','','number','min="0" step="0.001"'))}
   ${field('Quantity produced (MT)',input('produced','','number','min="0" step="0.001"'))}
   ${field('Accounting weight (MT)',input('accounting','','number','min="0" step="0.001" placeholder="Calculated by default"'))}
@@ -1127,7 +1165,6 @@ function updateTransactionForm(changed) {
     el.warehouse.innerHTML=options([['',code?'Select warehouse':'Select material first'],...whChoices]);
     el.warehouse.value=whChoices.some(([id])=>id===warehouse)?warehouse:whChoices.length===1?whChoices[0][0]:'';
     el.product.value=item?.product||'';
-    if(changed==='code'&&item) el.weightKg.value=calculate({},item).kg;
     el.loadType.value=bulkAvailable&&/\b(bulk|loose)\b/i.test(item?.pack||'')?'bulk':'bags';
     const choices=transactionMaterials().filter(([id])=>id!==code&&!/\b(bulk|loose)\b/i.test(stockAtCode(id).pack));
     const selected=changed?el.outputCode.value:'';
@@ -1151,6 +1188,14 @@ function updateTransactionForm(changed) {
     el.otherWarehouse.innerHTML=options([['','Select warehouse'],...choices]);
     el.otherWarehouse.value=choices.some(([id])=>id===current)?current:receiving&&choices.length===1?choices[0][0]:'';
   } else el.warehouse.parentElement.firstChild.nodeValue='Warehouse';
+  const source=receiving?el.otherWarehouse.value:el.warehouse.value;
+  const base=stockAt(db,code,source);
+  const weightItem=base||item;
+  const defaultWeight=calculate({},weightItem).kg;
+  if(el.weightKg.dataset.defaultWeight!==String(defaultWeight)||changed==='code') {
+    el.weightKg.dataset.defaultWeight=String(defaultWeight);
+    el.weightKg.value=defaultWeight;
+  }
   const showField=(name,show,required=false)=>{
     const control=el[name];
     control.closest('label').hidden=!show;
@@ -1194,9 +1239,7 @@ function updateTransactionForm(changed) {
   el.notes.required=adjustment;
   document.querySelector('#tx-notes label').firstChild.nodeValue=adjustment?'Reason for adjustment':'Notes';
   const values=Object.fromEntries(new FormData(form));
-  const calc=calculate(values,item);
-  const source=receiving?el.otherWarehouse.value:el.warehouse.value;
-  const base=stockAt(db,code,source);
+  const calc=calculate(values,weightItem);
   const subject=stockAt(db,code,el.warehouse.value);
   const repacked=repacking?repackWeight(values):0;
   const needed=repacking?repacked:receiving?calc.delta:Math.max(0,-calc.delta);
@@ -1443,9 +1486,11 @@ async function submit(event) {
 }
 dialog.addEventListener('submit',submit);
 dialog.addEventListener('input',event=>{
+  if(event.target.form?.id==='stock-form'&&event.target.tagName==='INPUT') updateStockPackaging(event.target.form,event.target.name);
   if(event.target.form?.id==='tx-form' && !['SELECT','TEXTAREA'].includes(event.target.tagName))updateTransactionForm(event.target.name);
 });
 dialog.addEventListener('change',event=>{
+  if(event.target.form?.id==='stock-form'&&event.target.name==='packUnit') updateStockPackaging(event.target.form);
   if(event.target.form?.id==='tx-form'&&event.target.tagName==='SELECT')updateTransactionForm(event.target.name);
 });
 

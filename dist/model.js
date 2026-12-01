@@ -43,9 +43,35 @@ export const isRepacking = type => type === 'Repacking Out' || type === 'Repacki
 export const isProductionBatch = type => ['Production Input','Production Output','Production Direct'].includes(type);
 export const matchesMovement = (type,filter) => !filter || type===filter || (filter==='Production'&&isProductionBatch(type)) || (filter==='Dispatch'&&type==='Production Direct') || (filter==='Repacking'&&isRepacking(type));
 export const canMoveBulk = type => type==='Stock Received'||isTransfer(type);
+export const stockPackagingUnits = ['ml','kg','g','qty'];
+
+export function stockPackaging(item) {
+  if (item?.packaging) return item.packaging;
+  const match = item?.pack?.replaceAll(',','').match(/^(\d+(?:\.\d+)?|\.\d+)\s*(kg|g)(?:\s+bags?)?$/i);
+  return match && Number(match[1]) > 0 ? {size:Number(match[1]),unit:match[2].toLowerCase()} : null;
+}
+
+function stockPackagingKg({size,unit,weightKg,density}) {
+  if (!stockPackagingUnits.includes(unit) || !numeric(size) || Number(size) <= 0) return null;
+  if (unit === 'qty' && (!Number.isSafeInteger(Number(size)) || !numeric(weightKg) || Number(weightKg) <= 0)) return null;
+  if (unit === 'ml' && (!numeric(density) || Number(density) <= 0)) return null;
+  const factors = {kg:1,g:0.001,qty:Number(weightKg),ml:Number(density)/1000};
+  const kg = Number(size)*factors[unit];
+  return Number.isFinite(kg) && kg > 0 ? kg : null;
+}
+
 export function packageKg(item) {
-  const match=item?.pack.replaceAll(',', '').match(/([\d.]+)\s*(kg|mt|t|tonnes?|tons?)\b/i);
+  const packaging = stockPackaging(item);
+  if (packaging) return stockPackagingKg(packaging);
+  const match=item?.pack?.replaceAll(',', '').match(/([\d.]+)\s*(kg|mt|t|tonnes?|tons?)\b/i);
   return match?Number(match[1])*(match[2].toLowerCase()==='kg'?1:1000)||null:null;
+}
+
+export function stockPackagingMt(packaging,count) {
+  const kg = stockPackagingKg(packaging);
+  if (kg === null || !nonNegative(count) || !Number.isSafeInteger(Number(count))) return null;
+  const mt = kg*Number(count)/1000;
+  return Number.isFinite(round(mt)) ? mt : null;
 }
 export const canOpenStock = type => ['Stock Received','Production','Return','Transfer In'].includes(type);
 const signed = type => type === 'Stock Adjustment' || type === 'Stock Count Correction';
@@ -90,10 +116,27 @@ export function saveStock(db,values,id,at=stamp(),user=operator,source='') {
   const code = String(values.code||'').trim().toUpperCase();
   const sap = String(values.sap||'').trim();
   const product = String(values.product||'').trim();
-  const pack = String(values.pack||'').trim();
+  let pack = String(values.pack||'').trim();
+  let balance = values.balance;
+  let packaging;
+  if (values.packUnit && values.packUnit !== 'custom') {
+    const {packSize,packUnit,unitWeightKg,density,packageCount} = values;
+    packaging = {size:Number(packSize),unit:packUnit};
+    if (packUnit === 'qty') packaging.weightKg = Number(unitWeightKg);
+    if (packUnit === 'ml') packaging.density = Number(density);
+    if (stockPackagingKg(packaging) === null) throw Error('Enter a valid packaging size and any required weight or density.');
+    const previous = stockPackaging(old);
+    pack = previous?.size === packaging.size && previous.unit === packaging.unit ? old.pack : [packaging.size,packUnit].join(' ');
+    if (packageCount !== '' && packageCount != null) {
+      balance = stockPackagingMt(packaging,packageCount);
+      if (balance === null) throw Error('Enter a valid whole number of packages.');
+    }
+  } else if (!values.packUnit && old?.pack === pack) {
+    packaging = old.packaging;
+  }
   if (!code || !sap || !product || !pack) throw Error('Enter a material code, SAP name, product name and packaging.');
   if (!activeEntry(db,'warehouse',values.warehouse)) throw Error('Select an active warehouse.');
-  if (!nonNegative(values.balance)) throw Error('Enter a valid stock balance of zero or more.');
+  if (!nonNegative(balance) || !Number.isFinite(round(Number(balance)))) throw Error('Enter a valid stock balance of zero or more.');
   if (!Object.hasOwn(statuses,values.status)) throw Error('Select a stock status.');
   const duplicates = db.stock.filter(row => row.code === code && row.id !== id && !row.archived);
   if (old && old.code !== code && (db.transactions.some(tx => tx.code === old.code) || db.stock.some(row => row.id !== old.id && row.code === old.code))) {
@@ -105,7 +148,8 @@ export function saveStock(db,values,id,at=stamp(),user=operator,source='') {
   if (duplicates.some(row => row.warehouse === values.warehouse) || (duplicates.length && !source && (!old || old.code !== code))) {
     throw Error('This material code already exists.');
   }
-  const row = {id:old?.id || uid(),code,sap,product,pack,warehouse:values.warehouse,balance:round(Number(values.balance)),status:values.status,comment:String(values.comment||'').trim(),updatedAt:at,updatedBy:user,rev:uid(),archived:false};
+  const row = {id:old?.id || uid(),code,sap,product,pack,warehouse:values.warehouse,balance:round(Number(balance)),status:values.status,comment:String(values.comment||'').trim(),updatedAt:at,updatedBy:user,rev:uid(),archived:false};
+  if (packaging) row.packaging = packaging;
   if (old) db.stock[db.stock.indexOf(old)] = row;
   else db.stock.push(row);
   audit(db,{action:old?'Stock updated':'Stock item added',kind:'Stock',id:row.id,before:old,after:row,at,user,reason:source||row.comment,delta:round(row.balance-(old?.balance||0))});
@@ -168,7 +212,7 @@ export function saveTransaction(db,values,at=stamp(),user=operator) {
   if (transfer && (!activeEntry(db,'warehouse',values.otherWarehouse) || values.otherWarehouse === item.warehouse)) {
     throw Error('Select different sending and receiving warehouses.');
   }
-  const primary = calculate(values,item);
+  const primary = calculate(values,sending||item);
   if (!primary.delta) throw Error('Enter a movement quantity greater than zero. Adjustments can also use a negative quantity.');
   const other = transfer ? stockAt(db,item.code,values.otherWarehouse) : null;
   const counter = transfer ? (other || atWarehouse(item,values.otherWarehouse)) : null;
