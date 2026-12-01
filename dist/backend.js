@@ -10,6 +10,7 @@ const table='etg_stock_state';
 let currentUser;
 
 export class AccessError extends Error {}
+export class DepotShortageError extends Error {}
 export const account=()=>currentUser;
 
 export async function restoreSession() {
@@ -44,6 +45,9 @@ function checked(result) {
     if(['PGRST205','42P01'].includes(result.error.code)) throw Error('The stock database setup is pending. Ask your administrator to apply the migration.');
     if(result.status===401) throw new AccessError('Your session ended. Sign in again.');
     if(result.error.code==='42501') throw new AccessError('This account does not have permission for this action.');
+    if(result.error.code==='23514'&&result.error.message==='Confirm the depot stock shortfall') {
+      throw new DepotShortageError('Stock availability has changed. Check the quantities and confirm any stock shortfall.');
+    }
     if(result.error.code==='23514') throw Error('The database rejected this change. Reload the record and try again.');
     throw Error('The stock service could not complete the request. Try again shortly.');
   }

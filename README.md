@@ -58,8 +58,8 @@ The current adapter stores one versioned stock snapshot and checks for changes a
 
 ## Depot catalog and remarks
 
-Depot orders use the active materials in Stock Management. Search by product, material code or SAP name. Selecting a material fills its details and shows total recorded stock across warehouses. The order calculates MT from the package weight when available. Enter MT manually if the packaging has no configured weight.
+Depot orders use the active materials in Stock Management. Use the separate Product Name, Material Code or SAP Name search fields. Selecting a material fills all three fields and shows total recorded stock across warehouses. The order calculates MT from the package weight when available. Enter MT manually if the packaging has no configured weight.
 
-Zero-stock materials can still be ordered. Supervisors can also choose **Request an unlisted item** and enter its details. Orders and exports flag these lines as item requests, and the database records the available MT at submission.
+When the entered quantity exceeds available stock, including zero stock, select **Request the stock shortfall** before placing the order. Orders and exports flag these lines as item requests, and the database records the available MT at submission. Add new materials to Stock Management with a zero balance to make them selectable.
 
 Full Access and Depot Manager can open an order, choose Edit remarks, and save remarks for each item. Excel export includes the depot at the top, order details, and Material Code, Product, Packaging Type (UOM), Quantity, MT, Average Sales (Daily), System Stock, Physical Stock, Remarks. Existing order item snapshots are preserved.

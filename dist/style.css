@@ -219,6 +219,8 @@ details .form-grid{margin-top:10px}
 .depot-entry{border:1px solid var(--line,#d8e0ea);border-radius:8px;padding:12px;margin-block:12px}
 .depot-entry-actions{margin-top:10px}
 .depot-availability{margin:0}
+.depot-shortage{display:flex;align-items:center;gap:8px;font-size:13px;font-weight:650;color:#394b65}
+.depot-shortage input{width:auto;min-height:0;margin:0}
 .depot-total,.depot-document tfoot{text-align:right}
 .depot-document tfoot td{white-space:nowrap;font-weight:700}
 #depot-print-sheet{display:none}
