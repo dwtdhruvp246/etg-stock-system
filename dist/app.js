@@ -1311,32 +1311,54 @@ function settings() {
 
 let importDraft=null;
 const columnsForImport=[
-  ['code','Material Code',['materialcode','code']],
-  ['sap','SAP Name',['sapname','sap']],
-  ['product','Product Name',['productname','product']],
-  ['warehouse','Warehouse',['warehouse','warehousename']],
-  ['packSize','Packaging Size',['packagingsize','packsize']],
-  ['packUnit','Packaging Unit',['packagingunit','packunit']],
-  ['unitWeightKg','Weight per Item (kg)',['weightperitemkg','unitweightkg']],
-  ['density','Density (kg/L)',['densitykgl','density']],
-  ['pack','Packaging Description',['packagingdescription','packaging','pack']],
-  ['packageCount','Packages in Stock',['packagesinstock','packagecount']],
-  ['balance','Balance (MT)',['balance','balanceinmt','balancemt']],
-  ['stockStatus','Stock Status',['stockstatus','status']],
-  ['comment','Comments',['comments','comment']],
+  ['code','Material Code',['materialcode','code'],'Required. Enter the material code as text to preserve any leading zeros. Use each code only once per file, even across warehouses.'],
+  ['sap','SAP Name',['sapname','sap'],'Required. Enter the material name used in SAP.'],
+  ['product','Product Name',['productname','product'],'Required. Enter the product name as it should appear in Stock Management.'],
+  ['warehouse','Warehouse',['warehouse','warehousename'],'Required. Copy the name of an active warehouse from the Warehouses page.'],
+  ['packSize','Packaging Size',['packagingsize','packsize'],'For packaged stock, enter the amount in ONE package as a positive number, e.g. 25 for a 25 kg bag. For qty, enter a whole number of items per package. Leave blank for bulk stock.'],
+  ['packUnit','Packaging Unit',['packagingunit','packunit'],'For packaged stock, enter ml, kg, g or qty. Put the number in Packaging Size. Leave blank for bulk stock.'],
+  ['unitWeightKg','Weight per Item (kg)',['weightperitemkg','unitweightkg'],'Required for qty. Enter a positive weight in kilograms for one item, e.g. 0.25 for a 250 g item. Otherwise leave blank.'],
+  ['density','Density (kg/L)',['densitykgl','density'],'Required for ml. Enter the product density from its specification in kilograms per litre, e.g. 1.2. The value must be greater than zero. Otherwise leave blank.'],
+  ['pack','Packaging Description',['packagingdescription','packaging','pack'],'For bulk or custom stock, enter a description such as Bulk (loose), then enter Balance (MT). Leave the package size, unit, weight, density and count blank.'],
+  ['packageCount','Packages in Stock',['packagesinstock','packagecount'],'Enter the total packages on hand as a whole number, including 0 for zero stock. Leave blank if entering the balance directly in MT.'],
+  ['balance','Balance (MT)',['balance','balanceinmt','balancemt'],'Leave blank to calculate MT from Packages in Stock. When entering MT directly, use zero or a positive number, e.g. 2.75. If both are filled in, the balances must agree to the nearest 0.001 MT.'],
+  ['stockStatus','Stock Status',['stockstatus','status'],'Optional. Leave blank for Available. Accepted values are '+Object.keys(statuses).join(', ')+'.'],
+  ['comment','Comments',['comments','comment'],'Optional. Enter a short stock note or leave blank.'],
 ];
 const uploadHeader=columnsForImport.map(([,label])=>label);
+const importGuideTitle='ETG Daily Stock Import Guide';
+const stockEntriesLabel='Stock entries';
+function dailyStockTemplate() {
+  return makeCsv([
+    [importGuideTitle,'Enter stock below the column headings at the end of this guide. You can leave the guide in place when uploading.'],
+    ['File rules','Use one row per material code, up to 10,000 stock rows and a file size of up to 10 MB. Use a decimal point for numbers and put units in the unit column.'],
+    ['Column','What to enter'],
+    ...columnsForImport.map(([,label,,guide])=>[label,guide]),
+    ['Worked example','For ten 25 kg bags, enter 25 in Packaging Size, kg in Packaging Unit and 10 in Packages in Stock. Leave Balance (MT) blank. The preview shows 0.25 MT.'],
+    [stockEntriesLabel,'Keep the headings in the next row. Enter your first stock item directly below them.'],
+    uploadHeader,
+  ]);
+}
 const normalHeader=value=>String(value??'').toLowerCase().replace(/[^a-z0-9]/g,'');
 const importNumber=value=>/^[-+]?\d{1,3}(,\d{3})+(\.\d+)?$/.test(value)?value.replaceAll(',',''):value;
 function reviewImport(raw,latest) {
-  const columns=raw[0]?.map(normalHeader)||[];
+  let headerIndex=0;
+  if(raw[0]?.[0]===importGuideTitle) {
+    const guideEnd=raw.findIndex(row=>row[0]===stockEntriesLabel);
+    headerIndex=guideEnd>=0?guideEnd+1:raw.findIndex(row=>{
+      const cells=row.map(normalHeader);
+      return columnsForImport.slice(0,4).every(([,,aliases])=>aliases.some(alias=>cells.includes(alias)));
+    });
+    if(headerIndex<0) throw Error('The stock column headings are missing. Copy the heading row from a fresh template.');
+  }
+  const columns=raw[headerIndex]?.map(normalHeader)||[];
   const index=Object.fromEntries(columnsForImport.map(([key,,aliases])=>[key,columns.findIndex(name=>aliases.includes(name))]));
   const missing=columnsForImport.slice(0,4).filter(([key])=>index[key]<0).map(([,label])=>label);
   if(index.pack<0&&(index.packSize<0||index.packUnit<0)) missing.push('Packaging Description or Packaging Size and Packaging Unit');
   if(index.balance<0&&index.packageCount<0) missing.push('Balance (MT) or Packages in Stock');
   if(missing.length) throw Error('Missing columns: '+missing.join(', ')+'.');
   const legacyStatusIndex=columns.findIndex(name=>name==='statuscomments'||name==='statuscomment');
-  const data=raw.slice(1).map((row,i)=>({row,line:i+2})).filter(({row})=>row.some(value=>String(value??'').trim()));
+  const data=raw.slice(headerIndex+1).map((row,i)=>({row,line:headerIndex+i+2})).filter(({row})=>row.some(value=>String(value??'').trim()));
   if(!data.length) throw Error('The file contains headers but no stock records.');
   if(data.length>10000) throw Error('The demo accepts up to 10,000 rows per import.');
   const repetitions=new Map(), stocked=new Map(records(latest).map(row=>[row.code+'|'+row.warehouse,row]));
@@ -1614,7 +1636,7 @@ const actions={
   import:importEntry,
   'import-history':importHistory,
   'confirm-import':confirmImport,
-  template:()=>download(makeCsv([uploadHeader]),'daily-stock-template.csv'),
+  template:()=>download(dailyStockTemplate(),'daily-stock-template.csv'),
 };
 function delegated(event) {
   const target=event.target.closest('[data-action]');
