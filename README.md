@@ -21,8 +21,8 @@ on conflict (user_id) do update set access_role = excluded.access_role;
 | --- | --- | --- |
 | Full Access (`full_access`) | View and manage | View all, create, edit, delete, update status, print and save PDF |
 | View Only (`view_only`) | View | View all |
-| Depot Only (`depot_only`) | — | Create orders for assigned depot, view own orders, and mark own sent orders received |
-| Depot Manager (`depot_manager`) | View | View all and update status |
+| Depot Only (`depot_only`) | — | Create and view own orders, correct rejected items on returned orders, and mark sent orders received |
+| Depot Manager (`depot_manager`) | View | Check stock by warehouse, review individual items, return orders for adjustment, and update status |
 | Stock Manager (`stock_manager`) | View and manage | View all |
 
 Remove both the user's role and any depot assignment to revoke app access.
@@ -50,6 +50,8 @@ set depot = excluded.depot, depot_number = excluded.depot_number;
 Each depot has its own order sequence. Willowvale (1) starts at **DO1-001**, Msasa (2) at **DO2-001**, and Chinhoyi (3) at **DO3-001**. Orders placed by Full Access staff use the selected depot’s sequence. The number is assigned when the order is placed. Editing or deleting an order does not reuse its number. Previously issued **DO-** references stay valid.
 
 Depot Only users can see their own orders and the product catalog. An explicit app role takes precedence over a depot assignment. Orders use the server submission timestamp and display it in Central Africa Time. Orders start as **Pending**. Full Access and Depot Manager can change the status to **Preparing**, **Sent**, or **Received**, or correct a status. Full Access can print and save orders as PDFs from the order detail. Order changes leave warehouse balances alone.
+
+In a pending or preparing order, Depot Managers and Full Access users can select an item to see current stock by warehouse and open its stock history. Use the tick to approve an item or the cross to reject it. If any item is rejected, send the order back for adjustment. The supervisor who placed the order can open it under **Sent back for adjustment**, change the quantity or replace each rejected item, and resubmit. Approved items and items still awaiting review are locked during adjustment. The same order number returns to **Pending** with the corrected items ready for review. Only pending and preparing orders are included in outstanding totals.
 
 ## Hosting
 
